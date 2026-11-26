@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# macOS benchmark (M5b): U1 "Continue" checkpoint, then the owner's recorded pad route (user/bench-route.pad,
-# BB_PAD_REPLAY) with BB_PERF_LOG=1. One run writes out/bench/<label>-<n>.txt: mean fps, frame-time p50/p99,
+# macOS benchmark (M5b, M7): the game's "Continue" checkpoint, then the owner's recorded pad route
+# (BB_PAD_REPLAY) with BB_PERF_LOG=1. BB_EXE=u1 (default) or u2. One run writes out/bench/<label>-<n>.txt: mean fps, frame-time p50/p99,
 # GPU-command-thread CPU and peak footprint over the replay window only. The game is quit afterwards.
 #
 #   tools/macos/bench.sh <label> [runs=1]
 #
 # Environment (all optional):
+#   BB_EXE               u1 (default, route user/bench-route.pad) or u2 (route user/m7-u2-route.pad); the prepared
+#                        image out/<executable name> must exist (run.sh writes it)
 #   BB_GAME_DIR          game dump (default /Users/akserg/Projects/CUSA02344)
+#   BENCH_USER_DIR       user directory of the runs (default out/bench/user-<game>, copied once from user/)
 #   BENCH_BIN            directory with bb-probe and gpu/libbbgpu.dylib (default <repo>/out); lets variants
 #                        built earlier keep their binaries (out/variants/<name>)
-#   BENCH_ROUTE          pad recording (default user/bench-route.pad)
-#   BENCH_FRAME_AT       replay second of the reference frame dump (default 60; 0 = none)
+#   BENCH_ROUTE          pad recording (default: see BB_EXE)
+#   BENCH_FRAME_AT       replay second of the reference frame dump (default 60, u2: 30; 0 = none)
 #   BENCH_SAMPLE_AT      replay second at which `sample <pid> ${BENCH_SAMPLE_S:-10}` runs (BENCH_SAMPLE_S: seconds, default 10) (default off); the report goes to
 #                        BENCH_SAMPLE_FILE (default out/bench/<label>-<n>.sample.txt)
 #   BENCH_ALLOW_BUSY=1   run although another bb-probe is running (exploration only: the numbers are not valid)
@@ -21,8 +24,9 @@
 #                        (out/bench/<label>-warmup.txt, header "warmup"): a rebuilt binary can invalidate the
 #                        pipeline/shader cache, and a cold-cache run is 2-4 fps slower than a warm one.
 #   any BB_* variable is passed on to the game (settings sweeps).
-# The save data of user/ is restored from a snapshot before every run (taken on the first run), so every run
-# starts from the same checkpoint.
+# user/ itself is never written: the runs use their own copy, and its save data is restored from a snapshot
+# (out/bench/save-snapshot-<game>, taken on the first run) before every run, so every run starts from the same
+# checkpoint. Delete out/bench/user-<game> and the snapshot to take the current save of user/ instead.
 set -uo pipefail
 export LC_ALL=C
 PORT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -30,15 +34,32 @@ label=${1:?usage: bench.sh <label> [runs]}
 runs=${2:-1}
 BIN=${BENCH_BIN:-$PORT/out}
 GAME=${BB_GAME_DIR:-/Users/akserg/Projects/CUSA02344}
-ROUTE=${BENCH_ROUTE:-$PORT/user/bench-route.pad}
-USER_DIR=$PORT/user
 OUT=$PORT/out/bench
+# Per game: the prepared image (as run.sh), the pad route, the menu path to the checkpoint (seconds after launch
+# of the first Cross, then the wait after each Cross; the last wait covers the load) and the reference frame time.
+key=${BB_EXE:-u1}
+case $key in
+    u1) exe=eboot; route=bench-route.pad; menu_at=85; menu_waits="12 12 12 18 40"; frame_at=60 ;;
+    u2) exe=big2-ps4_Shipping; route=m7-u2-route.pad; menu_at=40; menu_waits="10 10 45"; frame_at=30 ;;
+    *) echo "BB_EXE=$key: no menu path for this game (u1 or u2)" >&2; exit 1 ;;
+esac
+IMAGE=$PORT/out/$exe
+ROUTE=${BENCH_ROUTE:-$PORT/user/$route}
+FRAME_AT=${BENCH_FRAME_AT:-$frame_at}
+USER_DIR=${BENCH_USER_DIR:-$OUT/user-$key}
+SNAPSHOT=$OUT/save-snapshot-$key
 mkdir -p "$OUT"
+[[ -f $IMAGE/boot-linked.bin && -f $IMAGE/content.bin ]] || { echo "no prepared image in $IMAGE (start BB_EXE=$key ./run.sh once)" >&2; exit 1; }
 [[ -x $BIN/bb-probe && -f $BIN/gpu/libbbgpu.dylib || -x $BIN/bb-probe && $BIN == "$PORT/out" ]] || { echo "no bb-probe in $BIN" >&2; exit 1; }
 [[ -f $ROUTE ]] || { echo "no pad recording $ROUTE" >&2; exit 1; }
 route_ms=$(awk 'END {print $1}' "$ROUTE")
 
 # Same environment as run.sh.
+export VULKAN_SDK=${VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}
+if [[ -z ${VK_DRIVER_FILES:-} && -z ${VK_ICD_FILENAMES:-} ]]; then
+    export VK_DRIVER_FILES=$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json
+    export VK_ICD_FILENAMES=$VK_DRIVER_FILES
+fi
 export ROSETTA_ADVERTISE_AVX=1 BB_GPU_ID=${BB_GPU_ID:-0} BB_PERF_LOG=1
 export BB_CONFIG=${BB_CONFIG:-$PORT/bbport.ini} BB_INPUT_CONFIG=${BB_INPUT_CONFIG:-$PORT/input.ini}
 export BB_GPU_USER_DIR=$USER_DIR BB_VBLANK_HZ=${BB_VBLANK_HZ:-60}
@@ -46,9 +67,13 @@ export BB_VELOCITY_PS=${BB_VELOCITY_PS:-f4b18264} BB_UPSCALE_BEFORE_CS=${BB_UPSC
 export BB_HUDLESS_PS=${BB_HUDLESS_PS:-484cdbf5} BB_LOADEXEC_FILE=$PORT/out/loadexec.txt
 export BB_PAD_REPLAY=$ROUTE
 
-if [[ ! -d $OUT/save-snapshot ]]; then
-    cp -R "$USER_DIR/savedata" "$OUT/save-snapshot"
-    echo "save data snapshot taken: $OUT/save-snapshot"
+if [[ ! -d $USER_DIR ]]; then
+    rsync -a --exclude='*.log' --exclude='*.pad' --exclude=screenshots "$PORT/user/" "$USER_DIR/" || exit 1
+    echo "user directory copied: $USER_DIR"
+fi
+if [[ ! -d $SNAPSHOT ]]; then
+    cp -R "$USER_DIR/savedata" "$SNAPSHOT" || exit 1
+    echo "save data snapshot taken: $SNAPSHOT"
 fi
 
 now() { python3 -c 'import time; print(time.time())'; }
@@ -84,11 +109,11 @@ while (( good < runs || warm )); do
     fi
     unity_state=$(ps -axo pid,pcpu,comm | awk '/Unity\.app\/Contents\/MacOS\/Unity( |$)/ && !/awk/ {c++; cpu+=$2} END {printf "%d process(es), %.0f%% CPU", c, cpu}')
     load_before=$(uptime | sed 's/.*load averages*: //')
-    rsync -a --delete "$OUT/save-snapshot/" "$USER_DIR/savedata/"
+    rsync -a --delete "$SNAPSHOT/" "$USER_DIR/savedata/"
     echo "== $label run $n: $BIN"
     [[ ${BENCH_TRACE:-0} == 1 ]] && export BB_FRAME_TRACE=1 BB_FRAME_TRACE_FILE=$OUT/frames-$label-$n.txt
     export BB_PAD_FILE=$PAD BB_PERF_FRAMES=$FRAMES BB_FRAME_DUMP_TRIGGER=$tag.trigger BB_DUMP_DIR=$DUMP
-    "$BIN/bb-probe" "$PORT/out/eboot/boot-linked.bin" --content-profile "$PORT/out/eboot/content.bin" \
+    "$BIN/bb-probe" "$IMAGE/boot-linked.bin" --content-profile "$IMAGE/content.bin" \
         --app0 "$GAME" --user "$USER_DIR" --timeout 0 > "$LOG" 2>&1 < /dev/null &
     pid=$!
     start=$(now)
@@ -98,10 +123,10 @@ while (( good < runs || warm )); do
       done ) &
     monpid=$!
     elapsed() { python3 -c "import time; print(int(time.time()-$start))"; }
-    # Menus: title ("Press X to Begin") appears ~65 s after launch; Continue, Begin, Continue, Friend Stats OK.
-    while (( $(elapsed) < 85 )); do kill -0 $pid 2>/dev/null || break; sleep 1; done
-    for gap in 12 12 12 18; do press cross; sleep "$gap"; done
-    press cross; sleep 40
+    # Menus. U1: title ("Press X to Begin") ~65 s after launch; Continue, Begin, Continue, Friend Stats OK.
+    # U2: title ~25 s after launch; Continue, Friend Stats OK.
+    while (( $(elapsed) < menu_at )); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+    for gap in $menu_waits; do press cross; sleep "$gap"; done
     if ! kill -0 $pid 2>/dev/null; then echo "game exited before the replay"; tail -5 "$LOG"; exit 1; fi
     touch "$tag.trigger"; sleep 3; raw=$(ls "$DUMP"/display_*.raw 2>/dev/null | head -1)
     [[ -n $raw ]] && python3 "$PORT/tools/macos/raw2png.py" "$raw" "$tag-start.png" --half; rm -f "$DUMP"/*.raw
@@ -114,7 +139,7 @@ while (( good < runs || warm )); do
     until grep -aq "pad replay finished" "$LOG"; do
         kill -0 $pid 2>/dev/null || { echo "game exited during the replay"; break; }
         at=$(python3 -c "print(int(time.time()-$t_replay))" 2>/dev/null || python3 -c "import time; print(int(time.time()-$t_replay))")
-        if (( ${BENCH_FRAME_AT:-60} > 0 && framed == 0 && at >= ${BENCH_FRAME_AT:-60} )); then touch "$tag.trigger"; framed=1; fi
+        if (( FRAME_AT > 0 && framed == 0 && at >= FRAME_AT )); then touch "$tag.trigger"; framed=1; fi
         if [[ -n ${BENCH_SAMPLE_AT:-} ]] && (( sampled == 0 && at >= BENCH_SAMPLE_AT )); then
             sampled=1
             sample $pid ${BENCH_SAMPLE_S:-10} -file "${BENCH_SAMPLE_FILE:-$tag.sample.txt}" > "$tag.sample.out" 2>&1
@@ -127,14 +152,15 @@ while (( good < runs || warm )); do
     raw=$(ls "$DUMP"/display_*.raw 2>/dev/null | head -1)
     if [[ -n $raw ]]; then
         python3 "$PORT/tools/macos/raw2png.py" "$raw" "$tag.png" --half
-        [[ -f $OUT/reference-frame.raw ]] || cp "$raw" "$OUT/reference-frame.raw"
-        python3 "$PORT/tools/macos/imgdiff.py" "$OUT/reference-frame.raw" "$raw" > "$tag.imgdiff" 2>&1
+        [[ -f $OUT/reference-frame-$key.raw ]] || cp "$raw" "$OUT/reference-frame-$key.raw"
+        python3 "$PORT/tools/macos/imgdiff.py" "$OUT/reference-frame-$key.raw" "$raw" > "$tag.imgdiff" 2>&1
     fi
     kill -TERM $pid 2>/dev/null; wait $pid 2>/dev/null; wait $monpid 2>/dev/null
     rm -rf "$DUMP" "$tag.trigger"
     {
         (( is_warm )) && echo "warmup=1 (not counted)"
         echo "label=$label run=$n"
+        echo "game=$key"
         echo "bin=$BIN"
         echo "date=$(date '+%Y-%m-%d %H:%M:%S')"
         echo "unity=$unity_state (at start; load avg $load_before)"
@@ -150,8 +176,8 @@ while (( good < runs || warm )); do
     elif [[ ${BENCH_ALLOW_BUSY:-0} != 1 ]] && (( max_unity > 100 || max_other > 0 )); then
         mv "$tag.txt" "$tag.invalid.txt"
         echo "run $n INVALID (Unity up to ${max_unity}% CPU, other bb-probe: $max_other): redone"
-        (( good == 0 )) && rm -f "$OUT/reference-frame.raw"
+        (( good == 0 )) && rm -f "$OUT/reference-frame-$key.raw"
     else
-        cat "$tag.txt"; ((good++))
+        cat "$tag.txt"; good=$((good + 1))   # not ((good++)): its status 1 failed a one-run series
     fi
 done
