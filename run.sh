@@ -7,12 +7,15 @@
 GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER"
 CALLER_VARS=" "
 for var in $GAME_VARS; do
+    # BB_RUN_SH_SET lists what game_defaults exported: the in-game restart runs run.sh again with the game's
+    # environment, and those values are not the caller's.
+    case " ${BB_RUN_SH_SET-} " in *" $var "*) unset "$var"; continue ;; esac
     [ -n "${!var+x}" ] && CALLER_VARS="$CALLER_VARS$var "
 done
 
 # game_defaults <executable name>: exports the settings of that executable and sets GAME_LINE.
 game_defaults() {
-    local key merge="" tiny=0 small=0 sync=0 defer=0 var value overrides=""
+    local key merge="" tiny=0 small=0 sync=0 defer=0 var value overrides="" exported=""
     case "$1" in
         eboot.bin)             key=u1; sync=2; defer=1 ;;
         big2-ps4_Shipping.elf) key=u2; merge=0; tiny=1; small=1; sync=2; defer=1 ;;
@@ -31,9 +34,10 @@ game_defaults() {
         esac
         case "$CALLER_VARS" in
             *" $var "*) overrides="$overrides${overrides:+ }$var=${!var}" ;;
-            *) if [ -n "$value" ]; then export "$var=$value"; else unset "$var"; fi ;;
+            *) if [ -n "$value" ]; then export "$var=$value"; exported="$exported $var"; else unset "$var"; fi ;;
         esac
     done
+    export BB_RUN_SH_SET="$exported"
     GAME_LINE="Game $key: GPU_MERGE=${BB_GPU_MERGE-unset} TINY_READBACK=${BB_TINY_READBACK-unset}"
     GAME_LINE="$GAME_LINE READBACK_SMALL_BUFFERS=${BB_READBACK_SMALL_BUFFERS-unset}"
     GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}"
@@ -140,6 +144,7 @@ LAST_RUN_LOG="$USER_DIR/last_run.log"
 while true; do
     rm -f "$BB_LOADEXEC_FILE"
     game_defaults "$EXE"
+    export BB_EXE="$EXE"    # as run.py: an in-game restart starts the running game again
     if [ "$(uname -s)" = Darwin ]; then
         echo "$GAME_LINE" | tee -a "$LAST_RUN_LOG"
         "$PROBE" "$OUT/boot-linked.bin" \
