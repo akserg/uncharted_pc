@@ -1,6 +1,48 @@
 #!/usr/bin/env bash
 # Adaptação Linux do run.py do uncharted_pc (Windows)
 
+# ---- run.py's per-game settings, chosen for each executable (also after a switch) ----
+# The reasons for each are in run.py's main loop. A variable the caller set, even to an empty value, is
+# never changed. tools/macos/bench.sh sources this file for these two definitions.
+GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER"
+CALLER_VARS=" "
+for var in $GAME_VARS; do
+    [ -n "${!var+x}" ] && CALLER_VARS="$CALLER_VARS$var "
+done
+
+# game_defaults <executable name>: exports the settings of that executable and sets GAME_LINE.
+game_defaults() {
+    local key merge="" tiny=0 small=0 sync=0 defer=0 var value overrides=""
+    case "$1" in
+        eboot.bin)             key=u1; sync=2; defer=1 ;;
+        big2-ps4_Shipping.elf) key=u2; merge=0; tiny=1; small=1; sync=2; defer=1 ;;
+        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1 ;;
+        *)                     key="$1" ;;
+    esac
+    # As run.py: a caller's BB_SCALAR_COPY64_SYNC also leaves BB_SCALAR_COPY64_DEFER alone.
+    case "$CALLER_VARS" in *" BB_SCALAR_COPY64_SYNC "*) defer="" ;; esac
+    for var in $GAME_VARS; do
+        case "$var" in
+            BB_GPU_MERGE)              value="$merge" ;;
+            BB_TINY_READBACK)          value="$tiny" ;;
+            BB_READBACK_SMALL_BUFFERS) value="$small" ;;
+            BB_SCALAR_COPY64_SYNC)     value="$sync" ;;
+            BB_SCALAR_COPY64_DEFER)    value="$defer" ;;
+        esac
+        case "$CALLER_VARS" in
+            *" $var "*) overrides="$overrides${overrides:+ }$var=${!var}" ;;
+            *) if [ -n "$value" ]; then export "$var=$value"; else unset "$var"; fi ;;
+        esac
+    done
+    GAME_LINE="Game $key: GPU_MERGE=${BB_GPU_MERGE-unset} TINY_READBACK=${BB_TINY_READBACK-unset}"
+    GAME_LINE="$GAME_LINE READBACK_SMALL_BUFFERS=${BB_READBACK_SMALL_BUFFERS-unset}"
+    GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}"
+    GAME_LINE="$GAME_LINE (caller overrides: ${overrides:-none})"
+}
+
+# Sourced (bench.sh): the definitions above only.
+[ "${BASH_SOURCE[0]}" != "$0" ] && return 0
+
 PORT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAME="${BB_GAME_DIR:?Defina BB_GAME_DIR com a pasta do jogo (com eboot.bin)}"
 EXE_NAME="${BB_EXE:-u1}"
@@ -75,7 +117,11 @@ export BB_VBLANK_HZ="${BB_VBLANK_HZ:-60}"
 export BB_VELOCITY_PS="${BB_VELOCITY_PS:-f4b18264}"
 export BB_UPSCALE_BEFORE_CS="${BB_UPSCALE_BEFORE_CS:-aec539f0}"
 export BB_HUDLESS_PS="${BB_HUDLESS_PS:-484cdbf5}"
+export BB_JITTER_PS="${BB_JITTER_PS-f614041e}"
 export BB_LOADEXEC_FILE="$OUT_ROOT/loadexec.txt"
+# After a switch: the arguments the game gave the next executable (one per line, the guest path first).
+GUEST_ARGV="$OUT_ROOT/guest-argv.txt"
+GUEST_ARGS=()
 
 prepare_all() {
     echo "Preparando $EXE ..."
@@ -93,20 +139,25 @@ LAST_RUN_LOG="$USER_DIR/last_run.log"
 
 while true; do
     rm -f "$BB_LOADEXEC_FILE"
+    game_defaults "$EXE"
     if [ "$(uname -s)" = Darwin ]; then
+        echo "$GAME_LINE" | tee -a "$LAST_RUN_LOG"
         "$PROBE" "$OUT/boot-linked.bin" \
             --content-profile "$OUT/content.bin" \
             --app0 "$GAME" \
             --user "$USER_DIR" \
             --timeout "${BB_TIMEOUT:-0}" \
+            "${GUEST_ARGS[@]}" \
             "$@" 2>&1 | tee -a "$LAST_RUN_LOG"
         code=${PIPESTATUS[0]}
     else
+        echo "$GAME_LINE"
         "$PROBE" "$OUT/boot-linked.bin" \
             --content-profile "$OUT/content.bin" \
             --app0 "$GAME" \
             --user "$USER_DIR" \
             --timeout "${BB_TIMEOUT:-0}" \
+            "${GUEST_ARGS[@]}" \
             "$@"
         code=$?
     fi
@@ -121,6 +172,8 @@ while true; do
         exit 1
     fi
     echo ">>> Trocando para $NEW_EXE"
+    cp "$BB_LOADEXEC_FILE" "$GUEST_ARGV"
+    GUEST_ARGS=(--guest-argv "$GUEST_ARGV")
     EXE="$NEW_EXE"
     OUT="$OUT_ROOT/${EXE%.*}"
     mkdir -p "$OUT"
