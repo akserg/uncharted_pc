@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# macOS benchmark (M5b, M7): the game's "Continue" checkpoint, then the owner's recorded pad route
-# (BB_PAD_REPLAY) with BB_PERF_LOG=1. BB_EXE=u1 (default) or u2. One run writes out/bench/<label>-<n>.txt: mean fps, frame-time p50/p99,
+# macOS benchmark (M5b, M7): a fixed starting point (U1: a chapter from "Chapters"; U2: "Continue"), then the
+# owner's recorded pad route (BB_PAD_REPLAY) with BB_PERF_LOG=1. BB_EXE=u1 (default) or u2. One run writes
+# out/bench/<label>-<n>.txt: mean fps, frame-time p50/p99,
 # GPU-command-thread CPU and peak footprint over the replay window only. The game is quit afterwards.
 #
 #   tools/macos/bench.sh <label> [runs=1]
@@ -13,6 +14,9 @@
 #   BENCH_BIN            directory with bb-probe and gpu/libbbgpu.dylib (default <repo>/out); lets variants
 #                        built earlier keep their binaries (out/variants/<name>)
 #   BENCH_ROUTE          pad recording (default: see BB_EXE)
+#   BENCH_U1_CHAPTER     U1 starting point: that chapter's start, from the "Chapters" menu (default 13, "Sanctuary?",
+#                        the chapter user/bench-route.pad was recorded in; the save must have it unlocked);
+#                        0 = "Continue" (the save's current checkpoint)
 #   BENCH_FRAME_AT       replay second of the reference frame dump (default 60, u2: 30; 0 = none)
 #   BENCH_SAMPLE_AT      replay second at which `sample <pid> ${BENCH_SAMPLE_S:-10}` runs (BENCH_SAMPLE_S: seconds, default 10) (default off); the report goes to
 #                        BENCH_SAMPLE_FILE (default out/bench/<label>-<n>.sample.txt)
@@ -23,7 +27,8 @@
 #   BENCH_WARMUP=0       no warm-up. Default: every series starts with one replay that is run but not counted
 #                        (out/bench/<label>-warmup.txt, header "warmup"): a rebuilt binary can invalidate the
 #                        pipeline/shader cache, and a cold-cache run is 2-4 fps slower than a warm one.
-#   any BB_* variable is passed on to the game (settings sweeps).
+#   any BB_* variable is passed on to the game (settings sweeps). The per-game settings are run.sh's
+#                        (game_defaults); a value set by the caller wins, and each result file records them.
 # user/ itself is never written: the runs use their own copy, and its save data is restored from a snapshot
 # (out/bench/save-snapshot-<game>, taken on the first run) before every run, so every run starts from the same
 # checkpoint. Delete out/bench/user-<game> and the snapshot to take the current save of user/ instead.
@@ -35,14 +40,15 @@ runs=${2:-1}
 BIN=${BENCH_BIN:-$PORT/out}
 GAME=${BB_GAME_DIR:-/Users/akserg/Projects/CUSA02344}
 OUT=$PORT/out/bench
-# Per game: the prepared image (as run.sh), the pad route, the menu path to the checkpoint (seconds after launch
-# of the first Cross, then the wait after each Cross; the last wait covers the load) and the reference frame time.
+# Per game: the prepared image (as run.sh), the pad route, the first menu press (seconds after launch; the path
+# itself is in menus() below) and the reference frame time.
 key=${BB_EXE:-u1}
 case $key in
-    u1) exe=eboot; route=bench-route.pad; menu_at=85; menu_waits="12 12 12 18 40"; frame_at=60 ;;
-    u2) exe=big2-ps4_Shipping; route=m7-u2-route.pad; menu_at=40; menu_waits="10 10 45"; frame_at=30 ;;
+    u1) exe=eboot; file=eboot.bin; route=bench-route.pad; menu_at=85; frame_at=60 ;;
+    u2) exe=big2-ps4_Shipping; file=big2-ps4_Shipping.elf; route=m7-u2-route.pad; menu_at=40; frame_at=30 ;;
     *) echo "BB_EXE=$key: no menu path for this game (u1 or u2)" >&2; exit 1 ;;
 esac
+U1_CHAPTER=${BENCH_U1_CHAPTER:-13}
 IMAGE=$PORT/out/$exe
 ROUTE=${BENCH_ROUTE:-$PORT/user/$route}
 FRAME_AT=${BENCH_FRAME_AT:-$frame_at}
@@ -65,6 +71,10 @@ export BB_CONFIG=${BB_CONFIG:-$PORT/bbport.ini} BB_INPUT_CONFIG=${BB_INPUT_CONFI
 export BB_GPU_USER_DIR=$USER_DIR BB_VBLANK_HZ=${BB_VBLANK_HZ:-60}
 export BB_VELOCITY_PS=${BB_VELOCITY_PS:-f4b18264} BB_UPSCALE_BEFORE_CS=${BB_UPSCALE_BEFORE_CS:-aec539f0}
 export BB_HUDLESS_PS=${BB_HUDLESS_PS:-484cdbf5} BB_LOADEXEC_FILE=$PORT/out/loadexec.txt
+export BB_JITTER_PS=${BB_JITTER_PS-f614041e}
+. "$PORT/run.sh"           # sourced: GAME_VARS and game_defaults only
+game_defaults "$file"
+echo "$GAME_LINE"
 export BB_PAD_REPLAY=$ROUTE
 
 if [[ ! -d $USER_DIR ]]; then
@@ -80,6 +90,30 @@ now() { python3 -c 'import time; print(time.time())'; }
 lines() { wc -l < "$1" | tr -d ' '; }
 press() { # press <tokens> : hold 0.3 s, release
     echo "$1" > "$PAD"; sleep 0.3; : > "$PAD"
+}
+tap() { # tap <token> <count> : single steps in a menu (a 0.3 s hold repeats and moves two entries)
+    local i
+    for (( i = 0; i < $2; i++ )); do echo "$1" > "$PAD"; sleep 0.1; : > "$PAD"; sleep 0.9; done
+}
+# From the title screen to the starting point. Status 1: the collection menu started another game.
+u1_rights=0   # "right" presses from the collection menu's first entry (the last played game) to U1; found by trying
+menus() {
+    if [[ $key == u2 ]]; then   # title; Continue; "Friend Stats" OK, then the load
+        press cross; sleep 10; press cross; sleep 10; press cross; sleep 45
+        return 0
+    fi
+    press cross; sleep 11                                   # title -> collection menu
+    tap right $u1_rights; press cross; sleep 10             # pick a game
+    grep -aq "load executable" "$LOG" && return 1           # U2 or U3 start another executable, U1 does not
+    sleep 15; press cross; sleep 8                          # U1 title -> main menu
+    if (( U1_CHAPTER > 0 )); then
+        tap down 3; press cross; sleep 5                    # Chapters
+        tap right $((U1_CHAPTER - 1)); press cross; sleep 2 # the chapter selector opens on chapter 1
+        tap down 3; press cross; sleep 4                    # Start Chapter
+    else
+        press cross; sleep 4                                # Continue
+    fi
+    press cross; sleep 40                                   # "Friend Stats" OK, then the load
 }
 
 proc_cpu_s() { ps -o time= -p "$1" 2>/dev/null | awk -F: '{t=0; for (i=1; i<=NF; i++) t=t*60+$i; printf "%.2f", t}'; }   # CPU seconds of a process
@@ -109,6 +143,7 @@ while (( good < runs || warm )); do
     fi
     unity_state=$(ps -axo pid,pcpu,comm | awk '/Unity\.app\/Contents\/MacOS\/Unity( |$)/ && !/awk/ {c++; cpu+=$2} END {printf "%d process(es), %.0f%% CPU", c, cpu}')
     load_before=$(uptime | sed 's/.*load averages*: //')
+    if ioreg -n Root -d1 | grep -q 'CGSSessionScreenIsLocked"=Yes'; then screen_locked=yes; else screen_locked=no; fi
     rsync -a --delete "$SNAPSHOT/" "$USER_DIR/savedata/"
     echo "== $label run $n: $BIN"
     [[ ${BENCH_TRACE:-0} == 1 ]] && export BB_FRAME_TRACE=1 BB_FRAME_TRACE_FILE=$OUT/frames-$label-$n.txt
@@ -123,10 +158,16 @@ while (( good < runs || warm )); do
       done ) &
     monpid=$!
     elapsed() { python3 -c "import time; print(int(time.time()-$start))"; }
-    # Menus. U1: title ("Press X to Begin") ~65 s after launch; Continue, Begin, Continue, Friend Stats OK.
-    # U2: title ~25 s after launch; Continue, Friend Stats OK.
+    # Menus: the title ("Press X to Begin") shows ~65 s after launch in U1, ~25 s in U2.
     while (( $(elapsed) < menu_at )); do kill -0 $pid 2>/dev/null || break; sleep 1; done
-    for gap in $menu_waits; do press cross; sleep "$gap"; done
+    if ! menus; then
+        kill -TERM $pid 2>/dev/null; wait $pid 2>/dev/null; wait $monpid 2>/dev/null
+        rm -rf "$DUMP" "$tag.mon"
+        (( u1_rights < 2 )) || { echo "U1 not found in the collection menu"; exit 1; }
+        u1_rights=$((u1_rights + 1))
+        echo "the collection menu started another game: again with $u1_rights x right"
+        continue
+    fi
     if ! kill -0 $pid 2>/dev/null; then echo "game exited before the replay"; tail -5 "$LOG"; exit 1; fi
     touch "$tag.trigger"; sleep 3; raw=$(ls "$DUMP"/display_*.raw 2>/dev/null | head -1)
     [[ -n $raw ]] && python3 "$PORT/tools/macos/raw2png.py" "$raw" "$tag-start.png" --half; rm -f "$DUMP"/*.raw
@@ -161,6 +202,9 @@ while (( good < runs || warm )); do
         (( is_warm )) && echo "warmup=1 (not counted)"
         echo "label=$label run=$n"
         echo "game=$key"
+        [[ $key == u1 ]] && echo "u1_chapter=$U1_CHAPTER"
+        echo "settings=$GAME_LINE"
+        echo "screen_locked=$screen_locked (at start)"
         echo "bin=$BIN"
         echo "date=$(date '+%Y-%m-%d %H:%M:%S')"
         echo "unity=$unity_state (at start; load avg $load_before)"
