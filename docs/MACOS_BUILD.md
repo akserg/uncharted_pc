@@ -100,6 +100,28 @@ On macOS `run.sh` sets these itself, and each can be overridden by putting your 
 It prints one line at the start, for example
 `macOS: VULKAN_SDK=/Users/you/VulkanSDK/1.4.363.0/macOS, MoltenVK ICD found, BB_GPU_ID=0`.
 
+**Settings per game** (all platforms; the same as the Windows launcher `run.py`, where the reasons are
+explained). They are chosen for the executable that is about to start, so they change when you switch games:
+
+| Variable | U1 | U2 | U3 | What it is for |
+|---|---|---|---|---|
+| `BB_GPU_MERGE` | not set | `0` | not set | U2: grenade, vehicle and convoy results the game reads back |
+| `BB_TINY_READBACK` | `0` | `1` | `1` | U2, U3: blur while aiming |
+| `BB_READBACK_SMALL_BUFFERS` | `0` | `1` | `1` | U2, U3: guns drawn black |
+| `BB_SCALAR_COPY64_SYNC` / `_DEFER` | `2` / `1` | `2` / `1` | `0` / `0` | U1, U2: crashes after checkpoints, in the Customs House and in cutscenes |
+
+`BB_JITTER_PS=f614041e` is set for all three (it only matters with an upscaler). A value you set yourself is
+never changed, for example `BB_TINY_READBACK=0 BB_EXE=u2 ./run.sh`. As in `run.py`, if you set
+`BB_SCALAR_COPY64_SYNC`, set `BB_SCALAR_COPY64_DEFER` too if you want it: `run.sh` then leaves it alone.
+Each launch prints what it uses, for example
+`Game u2: GPU_MERGE=0 TINY_READBACK=1 READBACK_SMALL_BUFFERS=1 SCALAR_COPY64_SYNC=2/DEFER=1 (caller overrides: none)`.
+
+**Switching games.** Picking another game in the collection menu ends the program and `run.sh` starts that game's
+executable with its settings and the arguments the menu gave it (`out/guest-argv.txt`).
+
+Not done by `run.sh`, unlike `run.py`: trophies, cheats, `BB_GAME_RES` (another render size) with its memory
+settings, and per-game dump folders (`BB_GAME_DIR_U1`/`U2`/`U3`).
+
 Other variables (`BB_USER_DIR`, `BB_TIMEOUT`, `BB_CONTENT_SKU`, ...) work as in [LINUX_BUILD.md](LINUX_BUILD.md).
 
 **Logs and saves.** Everything the game prints is in `user/last_run.log` (each `run.sh` start overwrites it).
@@ -149,8 +171,17 @@ once a second in `user/last_run.log`.
 ## 8. Known limits
 
 - **Hitches:** about 1–2 % of frames take 33 ms instead of 16.7 ms (otherwise a steady 60 fps was measured in
-  gameplay on an M4 Max). The cause is MoltenVK's synchronous encoding of heavy frames; no fix is known.
-- **Games:** Uncharted 1 is the only game tested through chapter 7. Uncharted 2 and 3 are untested.
+  Uncharted 1 gameplay on an M4 Max without the scalar-copy setting, see next item). The cause is MoltenVK's
+  synchronous encoding of heavy frames; no fix is known.
+- **Uncharted 1 speed:** the crash-prevention setting `BB_SCALAR_COPY64_SYNC=2` (on by default, section 5) costs
+  frame rate on macOS: in one measured scene (chapter 13) 51 fps on average instead of 60, with stretches at
+  41 fps. `BB_SCALAR_COPY64_SYNC=0 BB_SCALAR_COPY64_DEFER=0` in front of `./run.sh` turns it off, with the risk of
+  the crashes it prevents.
+- **Uncharted 2 speed:** about 30 fps with correct rendering (sharp aiming, textured guns) until the port gets a
+  second GPU queue on MoltenVK (the "side queue" the settings of section 5 rely on). Measured in one scene on an
+  M4 Max.
+- **Games:** Uncharted 1 is the only game tested through chapter 7. Uncharted 2 has not been tested through.
+  Uncharted 3 reaches its title screen and menus; its gameplay is untested.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
 - **Memory:** about 13 GB in gameplay (7 GB at the START menu), on top of macOS itself.
 - **Rosetta:** see section 1.
