@@ -17,7 +17,8 @@ Requirements:
 Rosetta: Apple supports it fully through macOS 27; after that it is limited to older, unmaintained software.
 A native arm64 port would be a separate, later project.
 
-Tested on a MacBook Pro M4 Max, 48 GB, macOS 26. Only Uncharted 1 has been played through (to chapter 7).
+Tested on a MacBook Pro M4 Max, 48 GB, macOS 26. Only Uncharted 1 has been played far (from the start to the
+chapter "Showdown").
 
 ## 2. Game files
 
@@ -101,14 +102,24 @@ It prints one line at the start, for example
 `macOS: VULKAN_SDK=/Users/you/VulkanSDK/1.4.363.0/macOS, MoltenVK ICD found, BB_GPU_ID=0`.
 
 **Settings per game** (all platforms; the same as the Windows launcher `run.py`, where the reasons are
-explained). They are chosen for the executable that is about to start, so they change when you switch games:
+explained, except for U1's scalar copy on macOS). They are chosen for the executable that is about to start, so
+they change when you switch games:
 
 | Variable | U1 | U2 | U3 | What it is for |
 |---|---|---|---|---|
 | `BB_GPU_MERGE` | not set | `0` | not set | U2: grenade, vehicle and convoy results the game reads back |
 | `BB_TINY_READBACK` | `0` | `1` | `1` | U2, U3: blur while aiming |
 | `BB_READBACK_SMALL_BUFFERS` | `0` | `1` | `1` | U2, U3: guns drawn black |
-| `BB_SCALAR_COPY64_SYNC` / `_DEFER` | `2` / `1` | `2` / `1` | `0` / `0` | U1, U2: crashes after checkpoints, in the Customs House and in cutscenes |
+| `BB_SCALAR_COPY64_SYNC` / `_DEFER` | macOS `0` / `0`, elsewhere `2` / `1` | `2` / `1` | `0` / `0` | U1, U2: crashes after checkpoints, in the Customs House and in cutscenes |
+
+On macOS U1 starts with the scalar copy off: it was played from the start to "Showdown" without it and without a
+crash, and it costs frame rate. If U1 crashes in a cutscene or after a checkpoint, turn it on with
+`BB_SCALAR_COPY64_SYNC=2 BB_SCALAR_COPY64_DEFER=1 BB_EXE=u1 ./run.sh`. The U1 line says `(macOS default)`.
+
+**Side queue (macOS).** With `BB_GPU_MERGE=0` (U2) the port asks MoltenVK for a second GPU queue, which it only
+offers under Rosetta when its semaphores are switched to CPU callbacks; the log then says
+`GPU: side queue from queue family ...`. `BB_SIDE_QUEUE=0` turns this off (try it if U2 hangs or misbehaves),
+`BB_SIDE_QUEUE=1` turns it on for any game (tested with U2 only).
 
 `BB_JITTER_PS=f614041e` is set for all three (it only matters with an upscaler). A value you set yourself is
 never changed, for example `BB_TINY_READBACK=0 BB_EXE=u2 ./run.sh`. As in `run.py`, if you set
@@ -171,16 +182,16 @@ once a second in `user/last_run.log`.
 ## 8. Known limits
 
 - **Hitches:** about 1–2 % of frames take 33 ms instead of 16.7 ms (otherwise a steady 60 fps was measured in
-  Uncharted 1 gameplay on an M4 Max without the scalar-copy setting, see next item). The cause is MoltenVK's
+  Uncharted 1 gameplay on an M4 Max with the scalar copy off, the macOS default). The cause is MoltenVK's
   synchronous encoding of heavy frames; no fix is known.
-- **Uncharted 1 speed:** the crash-prevention setting `BB_SCALAR_COPY64_SYNC=2` (on by default, section 5) costs
-  frame rate on macOS: in one measured scene (chapter 13) 51 fps on average instead of 60, with stretches at
-  41 fps. `BB_SCALAR_COPY64_SYNC=0 BB_SCALAR_COPY64_DEFER=0` in front of `./run.sh` turns it off, with the risk of
-  the crashes it prevents.
-- **Uncharted 2 speed:** about 30 fps with correct rendering (sharp aiming, textured guns) until the port gets a
-  second GPU queue on MoltenVK (the "side queue" the settings of section 5 rely on). Measured in one scene on an
-  M4 Max.
-- **Games:** Uncharted 1 is the only game tested through chapter 7. Uncharted 2 has not been tested through.
+- **Uncharted 1 speed with the scalar copy on:** `BB_SCALAR_COPY64_SYNC=2` (off by default on macOS, section 5)
+  costs frame rate: in one measured scene (chapter 13) 51 fps on average instead of 60, with stretches at 41 fps.
+- **Uncharted 2 speed:** far below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max the
+  train level (chapter "Locomotion") runs at about **16 fps** (15 without the side queue; about 29 with the
+  correctness settings off, which draws guns black). A lighter temple scene ran at about 30 fps before the side
+  queue and has not been measured since. The remaining time goes to waits for the GPU that keep what the game
+  reads back in order.
+- **Games:** Uncharted 1 is the only game played far (to "Showdown"). Uncharted 2 has not been tested through.
   Uncharted 3 reaches its title screen and menus; its gameplay is untested.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
 - **Memory:** about 13 GB in gameplay (7 GB at the START menu), on top of macOS itself.
