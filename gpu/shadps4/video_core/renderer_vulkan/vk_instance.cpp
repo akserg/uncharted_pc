@@ -492,6 +492,27 @@ bool Instance::CreateDevice() {
             side_queue_family_index = i;
         }
     }
+#ifdef __APPLE__
+    // bbport (macOS): MoltenVK offers none of the above. Its families all do graphics, compute
+    // and transfer and have one queue each; there are four of them only when CreateInstance (or
+    // the caller) asked for semaphores that work across queues, else one. Another family that can
+    // copy serves: each is a Metal command queue of its own. The arenas are shared between the
+    // two families (Buffer, concurrent sharing: no ownership transfers), and the side queue waits
+    // on the graphics timeline semaphore as elsewhere. BB_SIDE_QUEUE=0: off.
+    const char* side_queue_env = std::getenv("BB_SIDE_QUEUE");
+    const bool other_family_wanted = !(side_queue_env && side_queue_env[0] == '0');
+    for (u32 i = 0; other_family_wanted && side_queue_family_index == queue_family_index &&
+                    family_properties[queue_family_index].queueCount < 2 &&
+                    i < family_properties.size();
+         ++i) {
+        if (i != queue_family_index && family_properties[i].queueCount > 0 &&
+            (family_properties[i].queueFlags & vk::QueueFlagBits::eTransfer)) {
+            side_queue_family_index = i;
+            std::printf("GPU: side queue from queue family %u (graphics: family %u, one queue)\n",
+                        i, queue_family_index);
+        }
+    }
+#endif
     const bool side_family = side_queue_family_index != queue_family_index;
     const u32 graphics_queues =
         side_family ? 1u : std::min<u32>(2u, family_properties[queue_family_index].queueCount);

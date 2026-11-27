@@ -440,6 +440,51 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         },
     };
 
+#ifdef __APPLE__
+    // bbport (macOS): an x86_64 process under Rosetta 2 gets one queue family with one queue from
+    // MoltenVK: it keeps Vulkan semaphores on one Metal queue there, because it does not trust
+    // MTLEvent under Rosetta. With semaphores made of CPU callbacks instead it offers four
+    // families, and one of them serves as the side queue (Instance::CreateDevice). Timeline
+    // semaphores, which the side queue waits on, are MTLSharedEvent in either case. Asked for by
+    // the accurate GPU memory setting (BB_GPU_MERGE=0, Uncharted 2), whose read-backs otherwise
+    // wait for the graphics queue; BB_SIDE_QUEUE=1: for any game, 0: never. A caller's
+    // MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE stays in charge.
+    const char* side_env = std::getenv("BB_SIDE_QUEUE");
+    const char* merge_env = std::getenv("BB_GPU_MERGE");
+    const bool side_wanted = side_env && side_env[0] ? side_env[0] != '0'
+                                                     : merge_env && merge_env[0] == '0';
+    static constexpr s32 MvkSemaphoresByCallback = 3;
+    std::vector<vk::LayerSettingEXT> apple_settings(layer_setings.begin(), layer_setings.end());
+    // MoltenVK reads layer settings only with their extension enabled.
+    constexpr std::string_view settings_name{VK_EXT_LAYER_SETTINGS_EXTENSION_NAME};
+    const auto [driver_result, driver_extensions] = vk::enumerateInstanceExtensionProperties();
+    const bool settings_supported =
+        driver_result == vk::Result::eSuccess &&
+        std::ranges::any_of(driver_extensions, [&](const vk::ExtensionProperties& extension) {
+            return std::string_view{extension.extensionName.data()} == settings_name;
+        });
+    if (side_wanted && settings_supported &&
+        !std::getenv("MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE")) {
+        if (std::ranges::none_of(extensions,
+                                 [&](const char* name) { return name == settings_name; })) {
+            extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+        }
+        apple_settings.push_back(vk::LayerSettingEXT{
+            .pLayerName = "MoltenVK",
+            .pSettingName = "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE",
+            .type = vk::LayerSettingTypeEXT::eInt32,
+            .valueCount = 1,
+            .pValues = &MvkSemaphoresByCallback,
+        });
+        auto& create_info = instance_ci_chain.get<vk::InstanceCreateInfo>();
+        create_info.enabledExtensionCount = static_cast<u32>(extensions.size());
+        create_info.ppEnabledExtensionNames = extensions.data();
+        auto& settings = instance_ci_chain.get<vk::LayerSettingsCreateInfoEXT>();
+        settings.settingCount = static_cast<u32>(apple_settings.size());
+        settings.pSettings = apple_settings.data();
+    }
+#endif
+
     auto [instance_result, instance] = vk::createInstanceUnique(instance_ci_chain.get());
     ASSERT_MSG(instance_result == vk::Result::eSuccess, "Failed to create instance: {}",
                vk::to_string(instance_result));
