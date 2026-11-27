@@ -13,7 +13,10 @@
 #   BENCH_USER_DIR       user directory of the runs (default out/bench/user-<game>, copied once from user/)
 #   BENCH_BIN            directory with bb-probe and gpu/libbbgpu.dylib (default <repo>/out); lets variants
 #                        built earlier keep their binaries (out/variants/<name>)
-#   BENCH_ROUTE          pad recording (default: see BB_EXE)
+#   BENCH_ROUTE          pad recording (default: see BB_EXE); a route recorded at another checkpoint needs its own
+#                        BENCH_USER_DIR and BENCH_SNAPSHOT, and gets its own reference frame
+#   BENCH_SNAPSHOT       save data restored before every run (default out/bench/save-snapshot-<game>, taken from
+#                        BENCH_USER_DIR if missing)
 #   BENCH_U1_CHAPTER     U1 starting point: that chapter's start, from the "Chapters" menu (default 13, "Sanctuary?",
 #                        the chapter user/bench-route.pad was recorded in; the save must have it unlocked);
 #                        0 = "Continue" (the save's current checkpoint)
@@ -30,8 +33,8 @@
 #   any BB_* variable is passed on to the game (settings sweeps). The per-game settings are run.sh's
 #                        (game_defaults); a value set by the caller wins, and each result file records them.
 # user/ itself is never written: the runs use their own copy, and its save data is restored from a snapshot
-# (out/bench/save-snapshot-<game>, taken on the first run) before every run, so every run starts from the same
-# checkpoint. Delete out/bench/user-<game> and the snapshot to take the current save of user/ instead.
+# (BENCH_SNAPSHOT, taken on the first run) before every run, so every run starts from the same
+# checkpoint. Delete the user directory and the snapshot to take the current save of user/ instead.
 set -uo pipefail
 export LC_ALL=C
 PORT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -53,7 +56,10 @@ IMAGE=$PORT/out/$exe
 ROUTE=${BENCH_ROUTE:-$PORT/user/$route}
 FRAME_AT=${BENCH_FRAME_AT:-$frame_at}
 USER_DIR=${BENCH_USER_DIR:-$OUT/user-$key}
-SNAPSHOT=$OUT/save-snapshot-$key
+SNAPSHOT=${BENCH_SNAPSHOT:-$OUT/save-snapshot-$key}
+# The reference frame belongs to a route: another route than the game's default has its own.
+REFERENCE=$OUT/reference-frame-$key.raw
+[[ -n ${BENCH_ROUTE:-} ]] && REFERENCE=$OUT/reference-frame-$key-$(basename "$BENCH_ROUTE" .pad).raw
 mkdir -p "$OUT"
 [[ -f $IMAGE/boot-linked.bin && -f $IMAGE/content.bin ]] || { echo "no prepared image in $IMAGE (start BB_EXE=$key ./run.sh once)" >&2; exit 1; }
 [[ -x $BIN/bb-probe && -f $BIN/gpu/libbbgpu.dylib || -x $BIN/bb-probe && $BIN == "$PORT/out" ]] || { echo "no bb-probe in $BIN" >&2; exit 1; }
@@ -193,8 +199,8 @@ while (( good < runs || warm )); do
     raw=$(ls "$DUMP"/display_*.raw 2>/dev/null | head -1)
     if [[ -n $raw ]]; then
         python3 "$PORT/tools/macos/raw2png.py" "$raw" "$tag.png" --half
-        [[ -f $OUT/reference-frame-$key.raw ]] || cp "$raw" "$OUT/reference-frame-$key.raw"
-        python3 "$PORT/tools/macos/imgdiff.py" "$OUT/reference-frame-$key.raw" "$raw" > "$tag.imgdiff" 2>&1
+        [[ -f $REFERENCE ]] || cp "$raw" "$REFERENCE"
+        python3 "$PORT/tools/macos/imgdiff.py" "$REFERENCE" "$raw" > "$tag.imgdiff" 2>&1
     fi
     kill -TERM $pid 2>/dev/null; wait $pid 2>/dev/null; wait $monpid 2>/dev/null
     rm -rf "$DUMP" "$tag.trigger"
@@ -203,7 +209,9 @@ while (( good < runs || warm )); do
         echo "label=$label run=$n"
         echo "game=$key"
         [[ $key == u1 ]] && echo "u1_chapter=$U1_CHAPTER"
+        echo "route=$ROUTE snapshot=$SNAPSHOT"
         echo "settings=$GAME_LINE"
+        echo "side_queue=$(grep -a -m1 '^GPU: side queue' "$LOG" || echo "no extra family taken")${BB_SIDE_QUEUE+ BB_SIDE_QUEUE=$BB_SIDE_QUEUE}"
         echo "screen_locked=$screen_locked (at start)"
         echo "bin=$BIN"
         echo "date=$(date '+%Y-%m-%d %H:%M:%S')"
@@ -220,7 +228,7 @@ while (( good < runs || warm )); do
     elif [[ ${BENCH_ALLOW_BUSY:-0} != 1 ]] && (( max_unity > 100 || max_other > 0 )); then
         mv "$tag.txt" "$tag.invalid.txt"
         echo "run $n INVALID (Unity up to ${max_unity}% CPU, other bb-probe: $max_other): redone"
-        (( good == 0 )) && rm -f "$OUT/reference-frame-$key.raw"
+        (( good == 0 )) && rm -f "$REFERENCE"
     else
         cat "$tag.txt"; good=$((good + 1))   # not ((good++)): its status 1 failed a one-run series
     fi
