@@ -15,9 +15,18 @@ done
 
 # game_defaults <executable name>: exports the settings of that executable and sets GAME_LINE.
 game_defaults() {
-    local key merge="" tiny=0 small=0 sync=0 defer=0 var value overrides="" exported=""
+    local key merge="" tiny=0 small=0 sync=0 defer=0 var value overrides="" exported="" note=""
     case "$1" in
-        eboot.bin)             key=u1; sync=2; defer=1 ;;
+        eboot.bin)             key=u1; sync=2; defer=1
+                               # macOS differs from run.py: the owner played U1 to "Showdown" without the copy
+                               # (no crash), and it costs 8.5 fps here (docs/macos/M7-u2-u3.md, rounds 2 and 3).
+                               if [ "$(uname -s)" = Darwin ]; then
+                                   sync=0; defer=0
+                                   case "$CALLER_VARS" in
+                                       *" BB_SCALAR_COPY64_SYNC "*) ;;
+                                       *) note=" (macOS default)" ;;
+                                   esac
+                               fi ;;
         big2-ps4_Shipping.elf) key=u2; merge=0; tiny=1; small=1; sync=2; defer=1 ;;
         big3-ps4_Shipping.elf) key=u3; tiny=1; small=1 ;;
         *)                     key="$1" ;;
@@ -40,7 +49,7 @@ game_defaults() {
     export BB_RUN_SH_SET="$exported"
     GAME_LINE="Game $key: GPU_MERGE=${BB_GPU_MERGE-unset} TINY_READBACK=${BB_TINY_READBACK-unset}"
     GAME_LINE="$GAME_LINE READBACK_SMALL_BUFFERS=${BB_READBACK_SMALL_BUFFERS-unset}"
-    GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}"
+    GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}$note"
     GAME_LINE="$GAME_LINE (caller overrides: ${overrides:-none})"
 }
 
