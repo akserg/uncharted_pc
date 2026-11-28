@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <limits>
 #include <span>
 #include <unordered_map>
 
@@ -415,6 +416,22 @@ public:
     /// Returns the maximum number of push descriptors.
     u32 MaxPushDescriptors() const {
         return push_descriptor_props.maxPushDescriptors;
+    }
+
+    /// Returns the maximum number of buffers (storage buffers plus vertex buffer slots) one shader
+    /// stage may have in a pipeline that uses push descriptors.
+    /// bbport: MoltenVK binds each pushed descriptor to a Metal buffer slot of its own. A stage
+    /// has maxPerStageDescriptorStorageBuffers (31) of them, shared with the push constants, the
+    /// vertex buffers and the buffers MoltenVK adds for itself, and a shader past that does not
+    /// compile. A descriptor set instead lives in a Metal argument buffer, one slot per set.
+    /// Other drivers have no such limit besides MaxPushDescriptors.
+    u32 MaxPushStageBuffers() const {
+        if (driver_id != vk::DriverId::eMoltenvk) {
+            return std::numeric_limits<u32>::max();
+        }
+        // The push constants, and room for MoltenVK's own buffers (buffer sizes and the like).
+        constexpr u32 ReservedSlots = 5;
+        return properties.limits.maxPerStageDescriptorStorageBuffers - ReservedSlots;
     }
 
     /// Returns the maximum size of a single VkDeviceMemory

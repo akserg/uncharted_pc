@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
 #include <span>
 
 #include <boost/container/small_vector.hpp>
@@ -22,6 +23,16 @@ Pipeline::Pipeline(const Instance& instance_, Scheduler& scheduler_, DescriptorH
 
 Pipeline::~Pipeline() = default;
 
+void Pipeline::ChoosePushDescriptors(u32 num_bindings, u32 stage_buffers) {
+    uses_push_descriptors = num_bindings < instance.MaxPushDescriptors();
+    if (uses_push_descriptors && stage_buffers > instance.MaxPushStageBuffers()) {
+        // bbport: rare (one compute shader of Uncharted 3 has 31), so say which.
+        std::printf("GPU: pipeline %s: %u buffers in one stage, over the %u push descriptors can "
+                    "bind here; using a descriptor set\n",
+                    GetDebugString().c_str(), stage_buffers, instance.MaxPushStageBuffers());
+        uses_push_descriptors = false;
+    }
+}
 
 void Pipeline::BindResources(DescriptorWrites& set_writes,
                              const Shader::PushData& push_data) const {

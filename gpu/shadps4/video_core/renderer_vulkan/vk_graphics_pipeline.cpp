@@ -500,11 +500,22 @@ template void GraphicsPipeline::GetVertexInputs(
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
     u32 binding{};
+    u32 max_stage_buffers{};
 
     for (const auto* stage : stages) {
         if (!stage) {
             continue;
         }
+        u32 stage_buffers = static_cast<u32>(stage->buffers.size());
+        if (stage->sw_stage == Shader::SwStage::Vertex && fetch_shader) {
+            // Vertex buffers are bound by semantic: they take the slots up to the highest one.
+            u32 vertex_slots{};
+            for (const auto& attrib : fetch_shader->attributes) {
+                vertex_slots = std::max(vertex_slots, u32(attrib.semantic) + 1);
+            }
+            stage_buffers += vertex_slots;
+        }
+        max_stage_buffers = std::max(max_stage_buffers, stage_buffers);
         const auto stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
         for (const auto& buffer : stage->buffers) {
             (void)buffer; // the V# is not needed for the layout (and reading it may touch memory)
@@ -535,7 +546,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
         }
     }
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    ChoosePushDescriptors(binding, max_stage_buffers);
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};

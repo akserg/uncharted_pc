@@ -63,6 +63,10 @@ public:
 protected:
     [[nodiscard]] std::string GetDebugString() const;
 
+    /// Sets uses_push_descriptors for a layout of num_bindings descriptors whose fullest stage
+    /// takes stage_buffers buffer slots. The stages must be set.
+    void ChoosePushDescriptors(u32 num_bindings, u32 stage_buffers);
+
     const Instance& instance;
     Scheduler& scheduler;
     DescriptorHeap& desc_heap;
