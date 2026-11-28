@@ -28,7 +28,17 @@ game_defaults() {
                                    esac
                                fi ;;
         big2-ps4_Shipping.elf) key=u2; merge=0; tiny=1; small=1; sync=2; defer=1 ;;
-        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1 ;;
+        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1
+                               # macOS differs from run.py: with GPU merge on, Drake's jacket bursts into
+                               # screen-filling triangles. Without it the jacket's lower part is still drawn
+                               # wrong (docs/macos/M7-u2-u3.md, round 4).
+                               if [ "$(uname -s)" = Darwin ]; then
+                                   merge=0
+                                   case "$CALLER_VARS" in
+                                       *" BB_GPU_MERGE "*) ;;
+                                       *) note=" (GPU_MERGE=0: macOS default)" ;;
+                                   esac
+                               fi ;;
         *)                     key="$1" ;;
     esac
     # As run.py: a caller's BB_SCALAR_COPY64_SYNC also leaves BB_SCALAR_COPY64_DEFER alone.
