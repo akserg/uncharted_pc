@@ -27,7 +27,12 @@ game_defaults() {
                                        *) note=" (macOS default)" ;;
                                    esac
                                fi ;;
-        big2-ps4_Shipping.elf) key=u2; merge=0; tiny=1; small=1; sync=2; defer=1 ;;
+        big2-ps4_Shipping.elf) key=u2; merge=0; tiny=1; small=1; sync=2; defer=1
+                               # BB_U2_FAST=1: faster, with wrong rendering (black guns; docs/macos/M7-u2-u3.md,
+                               # round 4). Aiming stays sharp (tiny read-backs on). A caller's values still win.
+                               if [ "${BB_U2_FAST-}" = 1 ]; then
+                                   merge=""; small=0; sync=0; defer=0; note=" (BB_U2_FAST)"
+                               fi ;;
         big3-ps4_Shipping.elf) key=u3; tiny=1; small=1
                                # macOS differs from run.py: with GPU merge on, Drake's jacket bursts into
                                # screen-filling triangles. Without it the jacket's lower part is still drawn
