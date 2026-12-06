@@ -4,7 +4,7 @@
 # ---- run.py's per-game settings, chosen for each executable (also after a switch) ----
 # The reasons for each are in run.py's main loop. A variable the caller set, even to an empty value, is
 # never changed. tools/macos/bench.sh sources this file for these two definitions.
-GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER"
+GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER BB_SKIP_SHADERS"
 CALLER_VARS=" "
 for var in $GAME_VARS; do
     # BB_RUN_SH_SET lists what game_defaults exported: the in-game restart runs run.sh again with the game's
@@ -15,7 +15,7 @@ done
 
 # game_defaults <executable name>: exports the settings of that executable and sets GAME_LINE.
 game_defaults() {
-    local key merge="" tiny=0 small=0 sync=0 defer=0 var value overrides="" exported="" note=""
+    local key merge="" skip="" tiny=0 small=0 sync=0 defer=0 var value overrides="" exported="" note=""
     case "$1" in
         eboot.bin)             key=u1; sync=2; defer=1
                                # macOS differs from run.py: the owner played U1 to "Showdown" without the copy
@@ -43,6 +43,9 @@ game_defaults() {
                                        *" BB_GPU_MERGE "*) ;;
                                        *) note=" (GPU_MERGE=0: macOS default)" ;;
                                    esac
+                                   # The awning cloth solver bursts into shards on MoltenVK (round 5); skipping it
+                                   # leaves cloth static. A caller's BB_SKIP_SHADERS wins; empty disables.
+                                   skip=809864d3
                                fi ;;
         *)                     key="$1" ;;
     esac
@@ -55,6 +58,7 @@ game_defaults() {
             BB_READBACK_SMALL_BUFFERS) value="$small" ;;
             BB_SCALAR_COPY64_SYNC)     value="$sync" ;;
             BB_SCALAR_COPY64_DEFER)    value="$defer" ;;
+            BB_SKIP_SHADERS)           value="$skip" ;;
         esac
         case "$CALLER_VARS" in
             *" $var "*) overrides="$overrides${overrides:+ }$var=${!var}" ;;
@@ -65,6 +69,12 @@ game_defaults() {
     GAME_LINE="Game $key: GPU_MERGE=${BB_GPU_MERGE-unset} TINY_READBACK=${BB_TINY_READBACK-unset}"
     GAME_LINE="$GAME_LINE READBACK_SMALL_BUFFERS=${BB_READBACK_SMALL_BUFFERS-unset}"
     GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}$note"
+    if [ -n "$skip" ]; then
+        case "$CALLER_VARS" in
+            *" BB_SKIP_SHADERS "*) ;;
+            *) GAME_LINE="$GAME_LINE SKIP_SHADERS=$BB_SKIP_SHADERS (macOS default)" ;;
+        esac
+    fi
     GAME_LINE="$GAME_LINE (caller overrides: ${overrides:-none})"
 }
 

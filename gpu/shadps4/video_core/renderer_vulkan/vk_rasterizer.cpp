@@ -1458,7 +1458,25 @@ static bool SkipShader(u64 hash) {
         }
         return list;
     }();
-    return hash && std::find(skipped.begin(), skipped.end(), hash) != skipped.end();
+    if (!hash || std::find(skipped.begin(), skipped.end(), hash) == skipped.end()) {
+        return false;
+    }
+    // bbport: say once per shader that its draws/dispatches are being skipped, and how many were.
+    static std::mutex skip_mutex;
+    static std::vector<std::pair<u64, u64>> skip_counts;
+    std::lock_guard lock{skip_mutex};
+    for (auto& [h, n] : skip_counts) {
+        if (h == hash) {
+            if (++n == 1000 || n == 100000) {
+                std::printf("GPU: BB_SKIP_SHADERS: %llu draws/dispatches of shader %08x skipped so far\n",
+                            (unsigned long long)n, u32(hash));
+            }
+            return true;
+        }
+    }
+    skip_counts.emplace_back(hash, 1);
+    std::printf("GPU: BB_SKIP_SHADERS: skipping draws/dispatches of shader %08x\n", u32(hash));
+    return true;
 }
 
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
