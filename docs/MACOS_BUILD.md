@@ -207,11 +207,15 @@ once a second in `user/last_run.log`.
 - **Games:** Uncharted 1 is the only game played far (to "Showdown"). Uncharted 2 has not been tested through.
   Uncharted 3 loads chapter 1 into gameplay (about 35 fps in the opening pub fight) and the Cartagena chapter
   (about 14 fps in the square in the test setup, 33 fps in the owner's play), but **cloth and skinned meshes are
-  wrong**: Drake's jacket is partly missing, young Nate's satchel jumps around, market awnings burst into shards,
-  meshes flash, and the game crashed twice after 12+ minutes on a job worker, in the game's heap free routine
+  wrong**: meshes flash, and the game crashed twice after 12+ minutes on a job worker, in the game's heap free routine
   (rounds 5 to 7, `docs/macos/M7-u2-u3.md`; round 7 showed from the owner's log that a read-back overwrote the header
-  of the block after the freed one with NaN, but not why the GPU copy held NaN there; round 8 found no header-reaching download in 4241 more logged downloads, so the cause is still open; not fixed, the crash not reproduced here). The awning
-  explosion comes from the cloth solver `809864d3`; since round 6 macOS skips it by default, so awnings are static.
+  of the block after the freed one with NaN, but not why the GPU copy held NaN there; round 8 found no header-reaching download in 4241 more logged downloads, so the cause is still open; not fixed, the crash not reproduced here). Since
+  round 9 macOS skips the four cloth solvers by default (`BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01`):
+  **cloth on the jackets (Drake, Sully), the awnings and young Nate's satchel is static** (whole, but it does not
+  move; the satchel hangs at Nate's side instead of floating). The satchel solver `1c957b01` also fills heap buffers
+  with NaN, so the crash may be rarer, but it **may still occur after about 12 minutes**; to capture it, play with
+  the round-7 watch variables (`BB_WATCH_DOWNLOAD=7110000000,1000000`, section 3 of round 6 and round 7 of the
+  spec) and send `user/last_run.log`. A caller's `BB_SKIP_SHADERS` wins and an empty value turns the skip off.
   Not playable to the end.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
 - **Memory:** about 13 GB in gameplay (7 GB at the START menu), on top of macOS itself.
