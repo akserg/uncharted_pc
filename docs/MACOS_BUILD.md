@@ -200,8 +200,11 @@ once a second in `user/last_run.log`.
   queue and has not been measured since. The remaining time goes to waits for the GPU that keep what the game
   reads back in order.
 - **Games:** Uncharted 1 is the only game played far (to "Showdown"). Uncharted 2 has not been tested through.
-  Uncharted 3 loads chapter 1 into gameplay (about 35 fps in the opening pub fight), but **the lower part of
-  Drake's jacket is missing**; nothing after that fight has been tested.
+  Uncharted 3 loads chapter 1 into gameplay (about 35 fps in the opening pub fight) and the Cartagena chapter
+  (about 14 fps in the square in the test setup, 33 fps in the owner's play), but **cloth and skinned meshes are
+  wrong**: Drake's jacket is partly missing, young Nate's satchel jumps around, market awnings burst into shards,
+  meshes flash, and the game crashed once on a job worker (round 5, `docs/macos/M7-u2-u3.md`). The awning
+  explosion comes from the cloth solver `809864d3`; the cause is not found. Not playable to the end.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
 - **Memory:** about 13 GB in gameplay (7 GB at the START menu), on top of macOS itself.
 - **Rosetta:** see section 1.
