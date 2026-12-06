@@ -1067,7 +1067,10 @@ void EmitContext::DefineImagesAndSamplers() {
 }
 
 void EmitContext::DefineSharedMemory() {
-    const auto num_types = std::popcount(static_cast<u32>(info.shared_types));
+    shared_single_u32 = profile.shared_views_do_not_alias &&
+                        std::popcount(static_cast<u32>(info.shared_types)) > 1 &&
+                        False(info.shared_types & IR::Type::U16) && !info.uses_shared_int64_atomics;
+    const auto num_types = std::popcount(static_cast<u32>(SharedTypes()));
     if (num_types == 0) {
         return;
     }
@@ -1077,7 +1080,7 @@ void EmitContext::DefineSharedMemory() {
 
     const auto make_type = [&](IR::Type type, Id element_type, u32 element_size,
                                std::string_view name) {
-        if (False(info.shared_types & type)) {
+        if (False(SharedTypes() & type)) {
             // Skip unused shared memory types.
             return std::make_tuple(Id{}, Id{}, Id{});
         }

@@ -53,6 +53,10 @@ struct Profile {
     /// WorkgroupSplit in runtime_info.h).
     bool split_large_workgroups{};
     bool needs_lds_barriers{};
+    /// bbport: MoltenVK: the Aliased workgroup variables of one shader (LDS used as u32 and u64)
+    /// become separate Metal threadgroup arrays, which share no memory. Such a shader gets one
+    /// u32 array, with 64-bit accesses split in two (EmitContext::shared_single_u32).
+    bool shared_views_do_not_alias{};
     bool needs_buffer_offsets{};
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};

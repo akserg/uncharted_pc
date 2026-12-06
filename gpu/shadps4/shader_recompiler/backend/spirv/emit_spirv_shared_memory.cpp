@@ -20,7 +20,22 @@ Id EmitLoadSharedU32(EmitContext& ctx, Id offset) {
     return ctx.OpLoad(ctx.U32[1], pointer);
 }
 
+// bbport: the two dwords of the 8-byte slot an offset falls in (shared_single_u32).
+static std::pair<Id, Id> SharedDwordPair(EmitContext& ctx, Id offset) {
+    const Id slot{ctx.OpShiftRightLogical(ctx.U32[1], offset, ctx.ConstU32(3U))};
+    const Id lo{ctx.OpShiftLeftLogical(ctx.U32[1], slot, ctx.ConstU32(1U))};
+    const Id hi{ctx.OpIAdd(ctx.U32[1], lo, ctx.ConstU32(1U))};
+    return {ctx.EmitSharedMemoryAccess(ctx.shared_u32, ctx.shared_memory_u32, lo),
+            ctx.EmitSharedMemoryAccess(ctx.shared_u32, ctx.shared_memory_u32, hi)};
+}
+
 Id EmitLoadSharedU64(EmitContext& ctx, Id offset) {
+    if (ctx.shared_single_u32) {
+        const auto [lo, hi] = SharedDwordPair(ctx, offset);
+        const Id pair{ctx.OpCompositeConstruct(ctx.U32[2], ctx.OpLoad(ctx.U32[1], lo),
+                                               ctx.OpLoad(ctx.U32[1], hi))};
+        return ctx.OpBitcast(ctx.U64, pair);
+    }
     const Id shift_id{ctx.ConstU32(3U)};
     const Id index{ctx.OpShiftRightLogical(ctx.U32[1], offset, shift_id)};
     const Id pointer = ctx.EmitSharedMemoryAccess(ctx.shared_u64, ctx.shared_memory_u64, index);
@@ -42,6 +57,13 @@ void EmitWriteSharedU32(EmitContext& ctx, Id offset, Id value) {
 }
 
 void EmitWriteSharedU64(EmitContext& ctx, Id offset, Id value) {
+    if (ctx.shared_single_u32) {
+        const auto [lo, hi] = SharedDwordPair(ctx, offset);
+        const Id pair{ctx.OpBitcast(ctx.U32[2], value)};
+        ctx.OpStore(lo, ctx.OpCompositeExtract(ctx.U32[1], pair, 0U));
+        ctx.OpStore(hi, ctx.OpCompositeExtract(ctx.U32[1], pair, 1U));
+        return;
+    }
     const Id shift{ctx.ConstU32(3U)};
     const Id index{ctx.OpShiftRightLogical(ctx.U32[1], offset, shift)};
     const Id pointer = ctx.EmitSharedMemoryAccess(ctx.shared_u64, ctx.shared_memory_u64, index);

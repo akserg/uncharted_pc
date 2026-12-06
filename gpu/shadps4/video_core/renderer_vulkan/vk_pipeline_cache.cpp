@@ -350,8 +350,15 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                    instance.GetDriverID() == vk::DriverId::eNvidiaProprietary;
         }(),
         .split_large_workgroups = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
-        .needs_lds_barriers = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary ||
-                              instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
+        // bbport diagnosis: BB_LDS_BARRIERS=0/1 overrides (cached SPIR-V does not record it).
+        .needs_lds_barriers = [&] {
+            if (const char* env = std::getenv("BB_LDS_BARRIERS")) {
+                return env[0] == '1';
+            }
+            return instance.GetDriverID() == vk::DriverId::eNvidiaProprietary ||
+                   instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp;
+        }(),
+        .shared_views_do_not_alias = instance.GetDriverID() == vk::DriverId::eMoltenvk,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
         .needs_unorm_fixup = instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,

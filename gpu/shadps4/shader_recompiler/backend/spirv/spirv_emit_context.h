@@ -172,8 +172,14 @@ public:
         return final_result;
     }
 
+    /// bbport: the types of shared memory the SPIR-V defines: all that the shader uses, or only
+    /// u32 (shared_single_u32).
+    IR::Type SharedTypes() const {
+        return shared_single_u32 ? IR::Type::U32 : info.shared_types;
+    }
+
     Id EmitSharedMemoryAccess(const Id result_type, const Id shared_mem, const Id index) {
-        if (std::popcount(static_cast<u32>(info.shared_types)) > 1) {
+        if (std::popcount(static_cast<u32>(SharedTypes())) > 1) {
             return OpAccessChain(result_type, shared_mem, u32_zero_value, index);
         }
         // Workgroup layout struct omitted.
@@ -297,6 +303,11 @@ public:
     Id image_u32{};
     Id image_f32{};
 
+    /// bbport: MoltenVK has no aliasing between workgroup variables: a shader that reads LDS as a
+    /// width it wrote as another (the wave64 ballot lowering writes u32, reads u64) sees stale
+    /// memory. Such a shader (no 16-bit or 64-bit atomic access) gets a single u32 array and its
+    /// 64-bit loads and stores become two 32-bit ones (Profile::shared_views_do_not_alias).
+    bool shared_single_u32{};
     Id shared_memory_u16{};
     Id shared_memory_u32{};
     Id shared_memory_u64{};
