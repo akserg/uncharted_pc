@@ -43,9 +43,10 @@ game_defaults() {
                                        *" BB_GPU_MERGE "*) ;;
                                        *) note=" (GPU_MERGE=0: macOS default)" ;;
                                    esac
-                                   # The awning cloth solver bursts into shards on MoltenVK (round 5); skipping it
-                                   # leaves cloth static. A caller's BB_SKIP_SHADERS wins; empty disables.
-                                   skip=809864d3
+                                   # Cloth solvers burst or draw wrong on MoltenVK: awning 809864d3 (round 5), jacket
+                                   # 4e4d676b / e0463cdf, satchel 1c957b01 (round 9). Skipping leaves cloth static but
+                                   # whole. A caller's BB_SKIP_SHADERS wins; empty disables.
+                                   skip=809864d3,4e4d676b,e0463cdf,1c957b01
                                fi ;;
         *)                     key="$1" ;;
     esac
