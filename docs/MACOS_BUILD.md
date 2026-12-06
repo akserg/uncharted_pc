@@ -119,6 +119,11 @@ crash, and it costs frame rate. If U1 crashes in a cutscene or after a checkpoin
 On macOS U3 starts with `BB_GPU_MERGE=0`: without it Drake's jacket bursts into screen-filling triangles. The U3
 line says `(GPU_MERGE=0: macOS default)`.
 
+U3 on macOS also starts with `BB_SKIP_SHADERS=809864d3` (the line says `SKIP_SHADERS=809864d3 (macOS default)`): the
+market awning's cloth solver is not run, so awnings stay whole but **do not move**. Set `BB_SKIP_SHADERS=` (empty)
+to run it and get the shards back, or your own list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per
+skipped shader.
+
 **U2 fast settings.** `BB_U2_FAST=1 BB_EXE=u2 ./run.sh` trades correct rendering for speed: GPU merge on,
 small-buffer read-backs and the scalar copy off, so **guns are drawn black** and what the settings above protect
 against (grenade, vehicle and convoy results, crashes after checkpoints and in cutscenes) can come back. Aiming
@@ -203,8 +208,10 @@ once a second in `user/last_run.log`.
   Uncharted 3 loads chapter 1 into gameplay (about 35 fps in the opening pub fight) and the Cartagena chapter
   (about 14 fps in the square in the test setup, 33 fps in the owner's play), but **cloth and skinned meshes are
   wrong**: Drake's jacket is partly missing, young Nate's satchel jumps around, market awnings burst into shards,
-  meshes flash, and the game crashed once on a job worker (round 5, `docs/macos/M7-u2-u3.md`). The awning
-  explosion comes from the cloth solver `809864d3`; the cause is not found. Not playable to the end.
+  meshes flash, and the game crashed twice after 12+ minutes on a job worker, in the game's heap free routine
+  (rounds 5 and 6, `docs/macos/M7-u2-u3.md`; cause not found, not reproduced in an 11-minute test). The awning
+  explosion comes from the cloth solver `809864d3`; since round 6 macOS skips it by default, so awnings are static.
+  Not playable to the end.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
 - **Memory:** about 13 GB in gameplay (7 GB at the START menu), on top of macOS itself.
 - **Rosetta:** see section 1.
