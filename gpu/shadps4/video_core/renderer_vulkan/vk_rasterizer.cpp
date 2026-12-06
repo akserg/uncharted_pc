@@ -3066,13 +3066,29 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
 }
 
 namespace {
-/// bbport diagnosis: BB_WATCH_GPU_WRITE=<address>: GPU writes into the 4 KiB from there are printed.
-VAddr WatchedGpuWrite() {
-    static const VAddr value = [] {
-        const char* env = std::getenv("BB_WATCH_GPU_WRITE");
-        return env ? VAddr(std::strtoull(env, nullptr, 16)) : VAddr{0};
+/// bbport diagnosis: BB_WATCH_GPU_WRITE=<address>[,<size>] (hex; size default 0x1000): GPU writes into
+/// that range are printed (buffer bindings written by a shader: once per shader; DMA copies: first 20).
+struct WatchRange {
+    VAddr address{};
+    u64 size{0x1000};
+};
+const WatchRange& WatchedRange() {
+    static const WatchRange value = [] {
+        WatchRange range;
+        if (const char* env = std::getenv("BB_WATCH_GPU_WRITE")) {
+            char* end;
+            range.address = VAddr(std::strtoull(env, &end, 16));
+            if (*end == ',') {
+                range.size = std::strtoull(end + 1, nullptr, 16);
+            }
+        }
+        return range;
     }();
     return value;
+}
+bool WatchHits(VAddr start, u64 size) {
+    const auto& w = WatchedRange();
+    return w.address && start < w.address + w.size && w.address < start + size;
 }
 } // namespace
 
@@ -3273,11 +3289,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                 }
                 needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
-                if (const VAddr watch = WatchedGpuWrite();
-                    watch && desc.is_written && vsharp.base_address < watch + 0x1000 &&
-                    watch < vsharp.base_address + size) {
-                    static std::atomic<u32> reported{0};
-                    if (reported.fetch_add(1, std::memory_order_relaxed) < 20) {
+                if (WatchedRange().address && desc.is_written && WatchHits(vsharp.base_address, size)) {
+                    static std::mutex watch_mutex;
+                    static std::vector<u64> watch_seen;
+                    std::lock_guard watch_lock{watch_mutex};
+                    if (std::find(watch_seen.begin(), watch_seen.end(), stage.pgm_hash) ==
+                        watch_seen.end()) {
+                        watch_seen.push_back(stage.pgm_hash);
                         std::printf("Watch: shader %016llx (stage %u) writes buffer 0x%llx+0x%llx\n",
                                     static_cast<unsigned long long>(stage.pgm_hash),
                                     u32(stage.sw_stage), static_cast<unsigned long long>(vsharp.base_address),
@@ -4319,7 +4337,7 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
 
 void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
     DrainDrawPipe();
-    if (const VAddr watch = WatchedGpuWrite(); watch && !dst_gds && dst < watch + 0x1000 && watch < dst + num_bytes) {
+    if (!dst_gds && WatchHits(dst, num_bytes)) {
         static std::atomic<u32> reported{0};
         if (reported.fetch_add(1, std::memory_order_relaxed) < 20) {
             std::printf("Watch: DMA copy 0x%llx <- 0x%llx (%u bytes), dst gpu modified %d, src gpu "

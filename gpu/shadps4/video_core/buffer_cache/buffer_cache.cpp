@@ -1045,6 +1045,19 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
             shadow_pages.fetch_sub(1, std::memory_order_relaxed);
         }
     }
+    struct DownloadWatch {
+        VAddr address{};
+        u64 size{};
+    };
+    static const DownloadWatch download_watch = [] {
+        DownloadWatch watch;
+        if (const char* env = std::getenv("BB_WATCH_DOWNLOAD")) {
+            char* end;
+            watch.address = VAddr(std::strtoull(env, &end, 16));
+            watch.size = *end == ',' ? std::strtoull(end + 1, nullptr, 16) : 0x1000;
+        }
+        return watch;
+    }();
     for (const auto& copy : copies) {
         auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
         const u8* data = download.mapped + (copy.dstOffset - download.offset);
@@ -1060,6 +1073,59 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                             static_cast<unsigned long long>(copy.size),
                             static_cast<unsigned long long>(device_addr),
                             static_cast<unsigned long long>(size));
+            }
+        }
+        if (download_watch.address) {
+            // bbport diagnosis: BB_WATCH_DOWNLOAD=<address>,<size> (hex): a download that changes guest
+            // dwords in that range to a float NaN (0x7fc00000) or 1.0f (0x3f800000) is printed.
+            const VAddr start = reinterpret_cast<VAddr>(dst_addr);
+            if (start < download_watch.address + download_watch.size &&
+                download_watch.address < start + copy.size) {
+                static std::atomic<u32> watch_reports{0};
+                u32 changed = 0, nan_words = 0, first = 0;
+                for (u64 o = 0; o + 4 <= copy.size; o += 4) {
+                    u32 now, next;
+                    std::memcpy(&now, dst_addr + o, 4);
+                    std::memcpy(&next, data + o, 4);
+                    if (now != next) {
+                        if (!changed++) {
+                            first = u32(o);
+                        }
+                        nan_words += next == 0x7fc00000u || next == 0x3f800000u;
+                    }
+                }
+                // Allocator blocks of 0x840 bytes (a 2 KiB GPU buffer): is the next block's size field sane?
+                const s32 own_tag = start >= 0x10 + 0xc ? *reinterpret_cast<const s32*>(dst_addr - 0xc) : 0;
+                if (own_tag == -0x840 && copy.size == 0x800) {
+                    const auto next_size = [&] {
+                        return *reinterpret_cast<const s32*>(dst_addr - 0x10 + 0x840 + 4);
+                    };
+                    static std::atomic<u32> next_reports{0};
+                    const s32 before = next_size();
+                    memory->TryWriteBacking(dst_addr, data, copy.size);
+                    const s32 after = next_size();
+                    if ((before != after || before == 0x7fc00000 || after == 0x7fc00000) &&
+                        next_reports.fetch_add(1) < 200) {
+                        std::printf("Watch download: 2 KiB block at %#llx: next block's size field %08x -> %08x\n",
+                                    static_cast<unsigned long long>(start - 0x10),
+                                    u32(before), u32(after));
+                    }
+                    continue;
+                }
+                if (nan_words && watch_reports.fetch_add(1) < 3000) {
+                    // The game's allocator keeps the block size at payload - 0xc (negative: in use).
+                    const s32 block_tag = *reinterpret_cast<const s32*>(dst_addr - 0xc);
+                    std::printf("Watch download: block tag %d (payload %d): ", block_tag,
+                                (block_tag < 0 ? -block_tag : block_tag) - 0x10);
+                    std::printf("Watch download: %#llx (%llu bytes) request %#llx+%#llx: %u dwords change, "
+                                "%u become NaN/1.0f, first at +%#x (guest %08x -> %08x)\n",
+                                static_cast<unsigned long long>(start),
+                                static_cast<unsigned long long>(copy.size),
+                                static_cast<unsigned long long>(device_addr),
+                                static_cast<unsigned long long>(size), changed, nan_words, first,
+                                *reinterpret_cast<const u32*>(dst_addr + first),
+                                *reinterpret_cast<const u32*>(data + first));
+                }
             }
         }
         memory->TryWriteBacking(dst_addr, data, copy.size);
