@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <set>
+#include <tuple>
 #include <mutex>
 #include "core/libraries/videoout/driver.h"
 #include <xxhash.h>
@@ -3293,6 +3295,19 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     static std::mutex watch_mutex;
                     static std::vector<u64> watch_seen;
                     std::lock_guard watch_lock{watch_mutex};
+                    // BB_WATCH_GPU_WRITE_EACH=1: every written binding in the range, not once per shader.
+                    static const bool each = std::getenv("BB_WATCH_GPU_WRITE_EACH") != nullptr;
+                    static u32 each_reports = 0;
+                    static std::set<std::tuple<u32, u64, u64>> each_seen;
+                    if (each && each_reports < 20000 &&
+                        each_seen.emplace(u32(stage.pgm_hash), u64(vsharp.base_address), u64(size)).second &&
+                        ++each_reports) {
+                        std::printf("Watch each: shader %08x writes %#llx+%#llx (end %#llx)\n",
+                                    u32(stage.pgm_hash),
+                                    static_cast<unsigned long long>(vsharp.base_address),
+                                    static_cast<unsigned long long>(size),
+                                    static_cast<unsigned long long>(vsharp.base_address + size));
+                    }
                     if (std::find(watch_seen.begin(), watch_seen.end(), stage.pgm_hash) ==
                         watch_seen.end()) {
                         watch_seen.push_back(stage.pgm_hash);

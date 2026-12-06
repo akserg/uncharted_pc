@@ -6,6 +6,8 @@
 #include <map>
 #include <unordered_map>
 #include <mutex>
+#include <string>
+#include <vector>
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -982,6 +984,70 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
     }
 }
 
+namespace {
+/// bbport diagnosis: BB_WATCH_DOWNLOAD=<address>,<size> (hex). Besides the downloads, the written buffer
+/// bindings (address, size) that fall in the range are kept in a ring, so a download that puts NaN
+/// over guest data can say which binding covered the first changed dword.
+struct DownloadWatch {
+    VAddr address{};
+    u64 size{};
+};
+const DownloadWatch& WatchedDownload() {
+    static const DownloadWatch watch = [] {
+        DownloadWatch w;
+        if (const char* env = std::getenv("BB_WATCH_DOWNLOAD")) {
+            char* end;
+            w.address = VAddr(std::strtoull(env, &end, 16));
+            w.size = *end == ',' ? std::strtoull(end + 1, nullptr, 16) : 0x1000;
+        }
+        return w;
+    }();
+    return watch;
+}
+struct WatchedBinding {
+    VAddr address;
+    u64 size;
+    u32 frame;
+};
+constexpr u32 WatchedBindingCount = 8192;
+std::mutex watched_binding_mutex;
+std::vector<WatchedBinding> watched_bindings;
+u64 watched_binding_next = 0;
+
+void NoteWatchedBinding(VAddr address, u64 size) {
+    const auto& watch = WatchedDownload();
+    if (!watch.address || address >= watch.address + watch.size || watch.address >= address + size) {
+        return;
+    }
+    std::scoped_lock lk{watched_binding_mutex};
+    if (watched_bindings.empty()) {
+        watched_bindings.resize(WatchedBindingCount);
+    }
+    watched_bindings[watched_binding_next++ % WatchedBindingCount] = {
+        address, size, g_guest_frames.load(std::memory_order_relaxed)};
+}
+
+/// The newest bindings that cover `address` (at most `max`), printed as "base+size@frame".
+std::string DescribeWatchedBindings(VAddr address, u32 max) {
+    std::string out;
+    std::scoped_lock lk{watched_binding_mutex};
+    u32 found = 0;
+    const u64 total = std::min<u64>(watched_binding_next, WatchedBindingCount);
+    for (u64 i = 0; i < total && found < max; ++i) {
+        const auto& b = watched_bindings[(watched_binding_next - 1 - i) % WatchedBindingCount];
+        if (b.address <= address && address < b.address + b.size) {
+            char text[96];
+            std::snprintf(text, sizeof text, " %#llx+%#llx@f%u",
+                          static_cast<unsigned long long>(b.address),
+                          static_cast<unsigned long long>(b.size), b.frame);
+            out += text;
+            ++found;
+        }
+    }
+    return found ? out : " none";
+}
+} // namespace
+
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size) {
     boost::container::small_vector<vk::BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
@@ -1045,19 +1111,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
             shadow_pages.fetch_sub(1, std::memory_order_relaxed);
         }
     }
-    struct DownloadWatch {
-        VAddr address{};
-        u64 size{};
-    };
-    static const DownloadWatch download_watch = [] {
-        DownloadWatch watch;
-        if (const char* env = std::getenv("BB_WATCH_DOWNLOAD")) {
-            char* end;
-            watch.address = VAddr(std::strtoull(env, &end, 16));
-            watch.size = *end == ',' ? std::strtoull(end + 1, nullptr, 16) : 0x1000;
-        }
-        return watch;
-    }();
+    const DownloadWatch& download_watch = WatchedDownload();
     for (const auto& copy : copies) {
         auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
         const u8* data = download.mapped + (copy.dstOffset - download.offset);
@@ -1117,6 +1171,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                     const s32 block_tag = *reinterpret_cast<const s32*>(dst_addr - 0xc);
                     std::printf("Watch download: block tag %d (payload %d): ", block_tag,
                                 (block_tag < 0 ? -block_tag : block_tag) - 0x10);
+                    std::printf("Watch download: cpu_modified %d, bindings over the first changed dword:%s; ",
+                                int(memory_tracker->IsRegionCpuModified(start, copy.size)),
+                                DescribeWatchedBindings(start + first, 4).c_str());
                     std::printf("Watch download: %#llx (%llu bytes) request %#llx+%#llx: %u dwords change, "
                                 "%u become NaN/1.0f, first at +%#x (guest %08x -> %08x)\n",
                                 static_cast<unsigned long long>(start),
@@ -1371,6 +1428,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     }
     if (is_written) {
         gpu_modified_ranges.Add(device_addr, size);
+        NoteWatchedBinding(device_addr, size);
     }
     return {arena, arena->Offset(device_addr)};
 }
