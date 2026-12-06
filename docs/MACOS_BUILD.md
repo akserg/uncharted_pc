@@ -210,7 +210,7 @@ once a second in `user/last_run.log`.
   wrong**: Drake's jacket is partly missing, young Nate's satchel jumps around, market awnings burst into shards,
   meshes flash, and the game crashed twice after 12+ minutes on a job worker, in the game's heap free routine
   (rounds 5 to 7, `docs/macos/M7-u2-u3.md`; round 7 showed from the owner's log that a read-back overwrote the header
-  of the block after the freed one with NaN, but not why the GPU copy held NaN there; not fixed, not reproduced here). The awning
+  of the block after the freed one with NaN, but not why the GPU copy held NaN there; round 8 found no header-reaching download in 4241 more logged downloads, so the cause is still open; not fixed, the crash not reproduced here). The awning
   explosion comes from the cloth solver `809864d3`; since round 6 macOS skips it by default, so awnings are static.
   Not playable to the end.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
