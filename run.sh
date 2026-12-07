@@ -83,6 +83,14 @@ game_defaults() {
 [ "${BASH_SOURCE[0]}" != "$0" ] && return 0
 
 PORT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A macOS package (packaging/macos/package.sh) is recognised by its bundled driver file.
+PACKAGED=""
+if [ "$(uname -s)" = Darwin ] && [ -f "$PORT/bin/MoltenVK_icd.json" ]; then PACKAGED=1; fi
+if [ -n "$PACKAGED" ] && [ -z "${BB_GAME_DIR:-}" ]; then
+    echo "ERROR: BB_GAME_DIR is not set. Set it to your game folder (the one with eboot.bin), for example:" >&2
+    echo "  BB_GAME_DIR=/path/to/CUSA02344 ./run.sh" >&2
+    exit 1
+fi
 GAME="${BB_GAME_DIR:?Defina BB_GAME_DIR com a pasta do jogo (com eboot.bin)}"
 EXE_NAME="${BB_EXE:-u1}"
 
@@ -97,7 +105,19 @@ USER_DIR="${BB_USER_DIR:-$PORT/user}"
 OUT_ROOT="$PORT/out"
 OUT="$OUT_ROOT/${EXE%.*}"
 PROBE="$PORT/out/bb-probe"
+[ -n "$PACKAGED" ] && PROBE="$PORT/bin/bb-probe"
 
+if [ -n "$PACKAGED" ]; then
+    if [ ! -f "$GAME/eboot.bin" ]; then
+        echo "ERROR: no eboot.bin in BB_GAME_DIR=$GAME" >&2
+        exit 1
+    fi
+    # Without Apple's Command Line Tools, /usr/bin/python3 is only a stub.
+    if ! python3 -c '' >/dev/null 2>&1; then
+        echo "ERROR: python3 does not work. Install Apple's Command Line Tools: xcode-select --install" >&2
+        exit 1
+    fi
+fi
 if [ ! -f "$GAME/eboot.bin" ]; then
     echo "ERRO: não achei eboot.bin em $GAME" >&2
     exit 1
@@ -114,13 +134,16 @@ if [ "$(uname -s)" = Darwin ]; then
     # (Rosetta translates the instructions regardless; docs/macos/M2-memory.md).
     export ROSETTA_ADVERTISE_AVX=1
 
-    # The same default as build.sh: the LunarG SDK for macOS. Needed at run time for libvulkan (the loader).
-    export VULKAN_SDK="${VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}"
-    if [ ! -d "$VULKAN_SDK" ]; then
-        echo "ERROR: Vulkan SDK not found at $VULKAN_SDK" >&2
-        echo "Install the LunarG Vulkan SDK 1.4.363.0 for macOS in ~/VulkanSDK, or set VULKAN_SDK to its macOS folder" >&2
-        echo "(e.g. VULKAN_SDK=/path/to/VulkanSDK/<version>/macOS ./run.sh). See docs/MACOS_BUILD.md." >&2
-        exit 1
+    # A package carries the loader and MoltenVK in bin/ and neither needs nor reads VULKAN_SDK.
+    if [ -z "$PACKAGED" ]; then
+        # The same default as build.sh: the LunarG SDK for macOS. Needed at run time for libvulkan (the loader).
+        export VULKAN_SDK="${VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}"
+        if [ ! -d "$VULKAN_SDK" ]; then
+            echo "ERROR: Vulkan SDK not found at $VULKAN_SDK" >&2
+            echo "Install the LunarG Vulkan SDK 1.4.363.0 for macOS in ~/VulkanSDK, or set VULKAN_SDK to its macOS folder" >&2
+            echo "(e.g. VULKAN_SDK=/path/to/VulkanSDK/<version>/macOS ./run.sh). See docs/MACOS_BUILD.md." >&2
+            exit 1
+        fi
     fi
 
     # The Vulkan loader finds no driver on its own ("ErrorIncompatibleDriver"): the SDK's setup-env.sh points it
@@ -129,7 +152,11 @@ if [ "$(uname -s)" = Darwin ]; then
     # set if the caller already chose a driver with either variable.
     # Not set, because the game does not need them: DYLD_LIBRARY_PATH (bb-probe and libbbgpu carry an rpath to
     # $VULKAN_SDK/lib from build time), VK_ADD_LAYER_PATH (only for validation layers, which stay off) and PATH.
-    MVK_ICD="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+    if [ -n "$PACKAGED" ]; then
+        MVK_ICD="$PORT/bin/MoltenVK_icd.json"
+    else
+        MVK_ICD="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+    fi
     if [ -z "${VK_DRIVER_FILES:-}" ] && [ -z "${VK_ICD_FILENAMES:-}" ]; then
         if [ ! -f "$MVK_ICD" ]; then
             echo "ERROR: MoltenVK driver file not found: $MVK_ICD" >&2
@@ -145,7 +172,12 @@ if [ "$(uname -s)" = Darwin ]; then
 
     # MoltenVK is GPU 0; KosmicKrisp (arm64-only) is not usable under Rosetta.
     export BB_GPU_ID="${BB_GPU_ID:-0}"
-    echo "macOS: VULKAN_SDK=$VULKAN_SDK, MoltenVK ICD $ICD_STATE, BB_GPU_ID=$BB_GPU_ID"
+    if [ -n "$PACKAGED" ]; then
+        [ "$ICD_STATE" = found ] && ICD_STATE=bundled
+        echo "macOS: package, MoltenVK ICD $ICD_STATE, BB_GPU_ID=$BB_GPU_ID"
+    else
+        echo "macOS: VULKAN_SDK=$VULKAN_SDK, MoltenVK ICD $ICD_STATE, BB_GPU_ID=$BB_GPU_ID"
+    fi
 fi
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
