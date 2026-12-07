@@ -314,7 +314,28 @@ void PipelineCache::WarmUpThread() {
         db.Save(Storage::BlobType::ShaderProfile, "profile", std::move(profile_data));
         db.Save(Storage::BlobType::ShaderProfile, "device",
                 std::vector<u8>(device_tag.begin(), device_tag.end()));
+#ifdef __APPLE__
+        const u32 version = Serialization::ShaderBinaryVersion();
+        const u8* bytes = reinterpret_cast<const u8*>(&version);
+        db.Save(Storage::BlobType::ShaderProfile, "binary_version",
+                std::vector<u8>(bytes, bytes + sizeof(version)));
+#endif
     };
+    // bbport macOS: a pipeline key names its shaders only by (program, permutation index) and
+    // outlives a change of ShaderBinaryVersion. A session of the new version fills those slots
+    // with other permutations; a later preload then joins an old key with modules whose buffer
+    // bindings do not fit it, Metal refuses the pipeline and the library asserts (Uncharted 2
+    // after the collection menu, on the first run after a version change). Start over instead.
+    bool same_version = true;
+#ifdef __APPLE__
+    {
+        std::vector<u8> data{};
+        db.Load(Storage::BlobType::ShaderProfile, "binary_version", data);
+        const u32 version = Serialization::ShaderBinaryVersion();
+        same_version = data.size() == sizeof(version) &&
+                       std::memcmp(data.data(), &version, sizeof(version)) == 0;
+    }
+#endif
     bool compatible = true;
     if (profile_data.empty()) {
         db.FinishPreload();
@@ -335,7 +356,7 @@ void PipelineCache::WarmUpThread() {
                                  std::equal(device_data.begin(), device_data.end(),
                                             device_tag.begin());
         if (profile_data.size() != sizeof(Shader::Profile) || cached_profile != profile ||
-            !same_device) {
+            !same_device || !same_version) {
             // bbport: upstream closed the cache for the session here, so it was never rewritten
             // and every later session compiled every shader again (stutters on each new area).
             // Start a fresh cache for this build and GPU instead.
