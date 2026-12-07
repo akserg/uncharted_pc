@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
 #include "common/alignment.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/program.h"
+#include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 
 namespace Shader::Optimization {
@@ -69,12 +71,23 @@ static bool IsSharedLoad(IR::Opcode opcode) {
            opcode == IR::Opcode::LoadSharedU64;
 }
 
-void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info) {
+void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info,
+                           const Profile& profile) {
     const u32 size = runtime_info.hw.cs.shared_memory_size;
     if (!LdsOutOfRange() || program.info.hw_stage != HwStage::Compute || size == 0) {
         return;
     }
     const u32 sink = Common::AlignUp(size, sizeof(u64));
+    // bbport (macOS): Metal refuses a pipeline whose threadgroup memory is over the device limit
+    // (32 KiB; a Uncharted 1 shader allocates all of it, and the sink made it 32776 bytes). Without
+    // room for the sink and the wave64 scratch behind it, loads are still checked, while writes and
+    // atomics stay as they were before this pass. MoltenVK only (shared_views_do_not_alias).
+    const auto& cs = runtime_info.hw.cs;
+    const u32 num_threads = cs.workgroup_size[0] * cs.workgroup_size[1] * cs.workgroup_size[2];
+    const u32 wave_scratch =
+        profile.subgroup_size ? Common::AlignUp(num_threads, 64) / profile.subgroup_size * 4 : 0;
+    const bool no_sink = profile.shared_views_do_not_alias &&
+                         sink + sizeof(u64) + wave_scratch > profile.max_shared_memory_size;
     bool any = false;
     for (IR::Block* const block : program.blocks) {
         for (auto it = block->Instructions().begin(); it != block->Instructions().end();) {
@@ -86,6 +99,9 @@ void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info
             }
             const IR::Value address = inst.Arg(0);
             if (address.IsImmediate() && address.U32() + bytes <= size) {
+                continue;
+            }
+            if (no_sink && !IsSharedLoad(opcode)) {
                 continue;
             }
             any = true;
@@ -115,7 +131,12 @@ void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info
             inst.ReplaceUsesWithAndRemove(ir.Select(in_range, IR::Value{copy}, zero));
         }
     }
-    if (any) {
+    if (no_sink) {
+        std::printf("GPU: compute shader %08x: %u bytes of shared memory leave no room for the "
+                    "out-of-range sink: only its loads are checked\n",
+                    u32(program.info.pgm_hash), size);
+    }
+    if (any && !no_sink) {
         program.info.shared_memory_scratch_size = sink + sizeof(u64) - size;
     }
 }
