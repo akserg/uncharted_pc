@@ -34,6 +34,7 @@ Hardware target: M-series Mac, **24 GB unified memory or more** (6 GB "VRAM" + ~
 | M5b | [M5b-performance.md](M5b-performance.md) | Steady 60 fps in U1 gameplay | benchmark table + chosen build config |
 | M6 | [M6-ship.md](M6-ship.md) | `run.sh` + signed `.app` + docs | Clean machine (macOS 15.4+) runs from the zip |
 | M7 | [M7-u2-u3.md](M7-u2-u3.md) | U2 and U3 playable like U1; switching games | both games played, benchmark tables, no known wrong rendering |
+| — | [UPSTREAM-SYNC.md](UPSTREAM-SYNC.md) | Merges of upstream `main`: conflicts, review, verification | each merge has a section |
 
 Milestones are sequential. Do not start M(n+1) until M(n)'s **Result** section is filled in.
 
