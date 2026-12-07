@@ -36,7 +36,7 @@ A zip that a macOS 15.4+ user can unpack and run.
 | Task | State |
 |---|---|
 | 1. `run.sh` works from any new terminal | **done**, commit `a104ddc` |
-| 2. Packaging (`package.sh`, dylib bundle) | not started |
+| 2. Packaging (`package.sh`, dylib bundle) | **done**, commit `0bede7e` (see "Task 2" below) |
 | 3. `.app` bundle, signing | not started |
 | 4. `docs/MACOS_BUILD.md` | **done**, commit in the docs commit that follows `a104ddc` (`git log -- docs/MACOS_BUILD.md`) |
 | 5. Clean-machine test | not started |
@@ -67,3 +67,49 @@ now). Gate: `CHECK PASS gate [1:40]`.
 run, controls, controller stick fix, known limits, troubleshooting). Unverified: the exact names of the SDK
 installer's components (the guide says only what to untick in general terms), and a from-scratch run of the guide on a
 machine without the SDK/deps.
+
+### Task 2 (2026-12-07, branch `macos`, commit `0bede7e`)
+
+`packaging/macos/package.sh` (builds nothing; uses `out/`) writes `dist/uncharted-macos/` and
+`dist/uncharted-macos-<git describe --always --dirty>.zip` (`ditto -c -k --keepParent`).
+
+Layout (a deviation from the task list, which names `gpu/libbbgpu.dylib`: one flat `bin/` keeps every reference
+`@loader_path/<name>`):
+
+```
+uncharted-macos/
+  run.sh  README-macOS.txt
+  bin/       bb-probe, libbbgpu.dylib, MoltenVK_icd.json ("./libMoltenVK.dylib"), libvulkan.dylib -> libvulkan.1.dylib
+             libMoltenVK, libvulkan.1, libSDL3.0, libavcodec.60, libavformat.60, libavutil.58, libswscale.7,
+             libswresample.4, libssl.3, libcrypto.3, libZydis.4.0, libZycore.1.4   (55 MB)
+  scripts/   prepare.py, link_modules.py, link_libc.py, content_profile.py
+  licenses/  30 files
+```
+At run time `out/`, `user/` and the `.ini` files appear next to `run.sh`. Zip: **21 MB**
+(`uncharted-macos-0bede7e-dirty.zip`; `-dirty` comes from the local `fsr-vulkan` submodule change).
+
+- Install names are `@loader_path/...`; all build-machine rpaths are removed; only `bb-probe` and `libbbgpu` get
+  `@loader_path` (for `dlopen` by bare name). `strip -S`, then ad-hoc signing. The script fails on any other
+  absolute reference, rpath, bad signature or non-x86_64 file.
+- `dlopen`: the Vulkan loader and MoltenVK are bundled. Not bundled: RenderDoc, SDL3's EGL/GLES and Steam names.
+- `run.sh` packaged mode is detected by `bin/MoltenVK_icd.json`; it neither needs nor reads `VULKAN_SDK`.
+- The package needs the system `python3`, so the user needs Apple's Command Line Tools (`run.sh` checks).
+
+Verification (zip unpacked under `/tmp`, `env -i HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin TERM`, `BB_TIMEOUT=120`):
+- every Mach-O: only `@loader_path`, `/usr/lib`, `/System` references; `codesign -v` passes.
+- U1: `macOS: package, MoltenVK ICD bundled, BB_GPU_ID=0`, `GPU: window and Vulkan presenter ready`, guest threads;
+  loader: `Found ICD manifest file .../uncharted-macos/bin/MoltenVK_icd.json`; no `ErrorIncompatibleDriver`.
+- Loaded libraries (`lsof` on the running process, and `DYLD_PRINT_LIBRARIES=1` on `bin/bb-probe` started directly,
+  because macOS drops `DYLD_*` when `run.sh` goes through `/bin/bash`): all from the package's `bin/` or the system;
+  none from the SDK, `~/.local`, `/opt/homebrew`, `/usr/local` or the repository.
+- U3: `Game u3: GPU_MERGE=0 ... SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01 (macOS default)`, presenter ready.
+- Checkout mode (`BB_TIMEOUT=60 ./run.sh`): presenter ready. Gate: `CHECK PASS gate [0:17]`.
+- These runs used the build before the commit; the zip rebuilt afterwards passed a U1 run (presenter, guest threads).
+
+Unverified / open:
+- Not run on another Mac or a clean account (task 5): this machine still has the SDK, `$BB_DEPS` and Homebrew on disk.
+- macOS 15.4 itself (binaries say `minos 15.4`; tested on macOS 26 only). Quarantine removal on a downloaded zip.
+- Gameplay, audio, video playback, controller and game switching were not exercised from the package.
+- **The binaries contain build-machine paths, including the account name** (`__FILE__` strings in `libbbgpu`,
+  configure paths in FFmpeg and OpenSSL). Rebuild with neutral paths before publishing if that matters.
+- The MoltenVK and Vulkan-Loader license files are written by the script (Apache 2.0; the SDK ships none).

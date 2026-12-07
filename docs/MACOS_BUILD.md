@@ -237,4 +237,25 @@ once a second in `user/last_run.log`.
 - **Camera creeps by itself:** see section 7; press F9 (or the chord) with the sticks at rest, or raise
   `BB_STICK_DEADZONE_RIGHT` (default 8689, up to 32767).
 
+## 10. Packaged build
+
+A packaged build runs on a Mac without the Vulkan SDK, the libraries of `scripts/macos/build-deps.sh` or Homebrew.
+Make it after a build (the script itself builds nothing):
+
+```bash
+bash build.sh
+bash packaging/macos/package.sh
+```
+
+It needs `VULKAN_SDK` and `BB_DEPS` (same defaults as `build.sh`; the library licenses are read from
+`$BB_DEPS/src`) and writes `dist/uncharted-macos/` and `dist/uncharted-macos-<version>.zip`. The folder holds
+`run.sh`, `bin/` (the program, its libraries, MoltenVK and the Vulkan loader), `scripts/`, `licenses/` and
+`README-macOS.txt`, which has the instructions for players. No game files are included. Rebuilding refreshes the
+folder and keeps its `user/`, `out/` and `.ini` files.
+
+The player needs Rosetta 2 and Apple's Command Line Tools (`python3`), removes the quarantine flag
+(`xattr -dr com.apple.quarantine <folder>`) and runs `BB_GAME_DIR=/path/to/CUSA02344 ./run.sh`.
+
+It has not been tried on a second Mac yet, and the binaries contain paths of the machine that built them.
+
 More on the history and design of the port: [macos/README.md](macos/README.md).
