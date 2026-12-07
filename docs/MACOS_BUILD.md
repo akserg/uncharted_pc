@@ -56,8 +56,9 @@ There is no x86_64 Homebrew: Homebrew dropped x86_64 installs on Apple Silicon. 
 come from Homebrew. The build never looks in `/opt/homebrew` or `/usr/local`.
 
 **Libraries.** This builds SDL3, fmt, xxhash, Zydis, FFmpeg, protobuf and miniupnpc as x86_64 into
-`~/.local/uncharted-x86_64` (override with `BB_DEPS`). It takes a while and can be re-run safely (finished
-libraries are skipped):
+`~/.local/uncharted-x86_64-v2` (override with `BB_DEPS`). It takes a while and can be re-run safely (finished
+libraries are skipped). If you have an older `~/.local/uncharted-x86_64`, it is no longer used: run the script again,
+delete `out/gpu` (its CMake cache names the old folder), then build:
 
 ```bash
 bash scripts/macos/build-deps.sh
@@ -78,6 +79,11 @@ ROSETTA_ADVERTISE_AVX=1 bash build.sh --test
 ```
 
 (`ROSETTA_ADVERTISE_AVX=1` makes Rosetta report AVX to the test programs; see Troubleshooting.)
+
+**Debugging.** `__FILE__` strings (asserts, log lines) are relative to the repository, but the debug information keeps
+full paths (`out/bb-probe.dSYM`, and the object files in `out/gpu` for `libbbgpu`), so `lldb` finds the sources
+without a source map. lldb could not launch `bb-probe` under Rosetta here (`attach failed`); start the game first and
+attach with `lldb -p <pid>`, then for example `breakpoint set --file vk_presenter.cpp --line 722`.
 
 ## 5. Run
 
@@ -119,9 +125,10 @@ crash, and it costs frame rate. If U1 crashes in a cutscene or after a checkpoin
 On macOS U3 starts with `BB_GPU_MERGE=0`: without it Drake's jacket bursts into screen-filling triangles. The U3
 line says `(GPU_MERGE=0: macOS default)`.
 
-U3 on macOS also starts with `BB_SKIP_SHADERS=809864d3` (the line says `SKIP_SHADERS=809864d3 (macOS default)`): the
-market awning's cloth solver is not run, so awnings stay whole but **do not move**. Set `BB_SKIP_SHADERS=` (empty)
-to run it and get the shards back, or your own list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per
+U3 on macOS also starts with `BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01` (the line ends with
+`(macOS default)`): four cloth solvers are not run, so the jackets, the awnings and young Nate's satchel stay whole but
+**do not move** (section 8). Set `BB_SKIP_SHADERS=` (empty) to run them and get the wrong rendering back, or your own
+list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per
 skipped shader.
 
 **U2 fast settings.** `BB_U2_FAST=1 BB_EXE=u2 ./run.sh` trades correct rendering for speed: GPU merge on,
@@ -134,7 +141,7 @@ offers under Rosetta when its semaphores are switched to CPU callbacks; the log 
 `GPU: side queue from queue family ...`. `BB_SIDE_QUEUE=0` turns this off (try it if U2 or U3 hangs or misbehaves),
 `BB_SIDE_QUEUE=1` turns it on for any game (U1 is untested with it).
 
-`BB_JITTER_PS=f614041e` is set for all three (it only matters with an upscaler). A value you set yourself is
+`BB_JITTER_PS=f614041e,b2a42acf,1a08df2d` is set for all three (it only matters with an upscaler). A value you set yourself is
 never changed, for example `BB_TINY_READBACK=0 BB_EXE=u2 ./run.sh`. As in `run.py`, if you set
 `BB_SCALAR_COPY64_SYNC`, set `BB_SCALAR_COPY64_DEFER` too if you want it: `run.sh` then leaves it alone.
 Each launch prints what it uses, for example
@@ -256,6 +263,11 @@ folder and keeps its `user/`, `out/` and `.ini` files.
 The player needs Rosetta 2 and Apple's Command Line Tools (`python3`), removes the quarantine flag
 (`xattr -dr com.apple.quarantine <folder>`) and runs `BB_GAME_DIR=/path/to/CUSA02344 ./run.sh`.
 
-It has not been tried on a second Mac yet, and the binaries contain paths of the machine that built them.
+The script fails, and prints the matches, if any file in the package contains `/Users/`, your home folder or your user
+name. It allows two strings that do not come from your build: the source address in `README-macOS.txt` and the folder
+LunarG compiled into their Vulkan loader. The version in the zip name ends in `-dirty` when tracked files differ from
+the commit (submodules are ignored).
+
+It has not been tried on a second Mac yet.
 
 More on the history and design of the port: [macos/README.md](macos/README.md).

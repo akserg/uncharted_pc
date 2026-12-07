@@ -113,3 +113,54 @@ Unverified / open:
 - **The binaries contain build-machine paths, including the account name** (`__FILE__` strings in `libbbgpu`,
   configure paths in FFmpeg and OpenSSL). Rebuild with neutral paths before publishing if that matters.
 - The MoltenVK and Vulkan-Loader license files are written by the script (Apache 2.0; the SDK ships none).
+
+### Task 2b: no build-machine paths in the package (2026-12-07, branch `macos`, commit `378f7a9`)
+
+**Found** (package of `cbabf67`; strings with `/Users/` or the user name):
+
+| File | Strings | Source |
+|---|---|---|
+| `bin/libbbgpu.dylib` | 193 | `__FILE__`: 173 `gpu/shadps4`, 3 `gpu/shim`, 17 from protobuf sources in `$BB_DEPS/src` |
+| `bin/libcrypto.3.dylib` | 10 | OpenSSL's `OPENSSLDIR`, `ENGINESDIR`, `MODULESDIR`, CT log list path |
+| 5 FFmpeg libraries | 1 each | stored configure line (`--prefix=...`) |
+| `bin/libvulkan.1.dylib` | 2 | LunarG's own build folder (`/Users/lunarg/...`), as shipped in the SDK |
+| `README-macOS.txt` | 1 | the fork's address, `github.com/<owner>/uncharted_pc` |
+
+No symbol table entry (`nm -ap`), install name, rpath or script held a path (Task 2 had already removed those).
+
+**Fixed:**
+
+- `build.sh` (Darwin only): `-fmacro-prefix-map` for the repository (becomes relative), `$BB_DEPS`
+  (`/opt/uncharted-deps/`) and the rest of `$HOME` (`/opt/home/`). Debug information is not mapped.
+- `build-deps.sh`: OpenSSL and FFmpeg are configured with `--prefix=/opt/uncharted-deps`, installed with `DESTDIR`, and
+  their install names and `.pc` files are then pointed at `$BB_DEPS`. `nasm` is taken from `PATH`. The CMake and Make
+  libraries get `-ffile-prefix-map`. FFmpeg links with `-headerpad_max_install_names`.
+- `OPENSSLDIR` is `/private/etc/ssl`: macOS ships it, only root can write it, and it has `openssl.cnf` and `cert.pem`.
+  The game's network code needs no configuration of its own.
+- New default `BB_DEPS`: `~/.local/uncharted-x86_64-v2`. The old folder was not touched; the owner deletes it.
+- `package.sh`: `strip -S -x` on the packaged copies, a leak check over every file, and `-dirty` only for tracked
+  changes outside submodules. The last two rows of the table are allowed by exact string.
+- `bench.sh` takes `BB_JITTER_PS` from `run.sh`.
+
+**Verification:**
+
+- Gate pass. The leak check passes on the new package and fails on the `5357661` package.
+- `uncharted-macos-378f7a9.zip`, 20 MB. Every Mach-O in the unzipped copy: only `@loader_path`, `/usr/lib` and
+  `/System` references, `codesign -v` passes.
+- From the unzipped copy under `/tmp` in a clean environment: U1 into gameplay (cargo ship, 53 to 60 fps), U3 into
+  gameplay through the collection menu and again to the presenter line; no `mvk-error`, no assert; all loaded libraries
+  from the package or the system.
+- Checkout mode: `BB_EXE=u1 BB_TIMEOUT=60 ./run.sh` reaches the presenter line.
+- lldb attached to `out/bb-probe`: stopped at `vk_presenter.cpp:722` with source listed.
+- U1 benchmark route (chapter 13, `/check bench m6r3-v2 1`): 59.99 fps, p99 16.68 ms, 0.01 % of frames over 20 ms,
+  process CPU 212 %, peak 11366 MB. The three default runs of upstream sync 1 had 59.97 to 60.00 fps, 0.00 to 0.02 %,
+  214 to 225 % and 11361 to 11379 MB (those used the old `BB_JITTER_PS`).
+
+Open:
+
+- The first start of the freshly unzipped copy took about 3 minutes to its first `PERF` line, later starts 12 s. The
+  cause was not examined (a cold Metal shader cache is the guess).
+- `docs/macos/README.md` still names the old `$BB_DEPS` default.
+- Zips already in `dist/` from before this change still contain the paths: do not publish them.
+- Network functions and video playback were not exercised with the rebuilt libraries.
+
