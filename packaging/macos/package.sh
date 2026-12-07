@@ -18,7 +18,7 @@ root=$PWD
 die() { echo "ERROR: $*" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || die 'macOS only.'
 VULKAN_SDK=${VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}
-BB_DEPS=${BB_DEPS:-$HOME/.local/uncharted-x86_64}
+BB_DEPS=${BB_DEPS:-$HOME/.local/uncharted-x86_64-v2}
 [[ -x out/bb-probe && -f out/gpu/libbbgpu.dylib ]] ||
     die 'out/bb-probe or out/gpu/libbbgpu.dylib is missing. Build first: bash build.sh'
 [[ -f $VULKAN_SDK/lib/libMoltenVK.dylib && -f $VULKAN_SDK/lib/libvulkan.1.dylib ]] ||
@@ -79,10 +79,11 @@ while [[ $added == 1 ]]; do
     done
 done
 
-# Rewrite install names and rpaths, drop the debug map (it names build folders), sign ad hoc.
+# Rewrite install names and rpaths, drop the debug map (it names object files) and local symbols, sign ad hoc.
+# Only the packaged copies are touched; out/ keeps its symbols.
 for file in "$bin"/*; do
     name=${file##*/}
-    strip -S "$file" 2>/dev/null || die "strip failed on $name"
+    strip -S -x "$file" 2>/dev/null || die "strip failed on $name"
     args=()
     [[ $name == *.dylib ]] && args+=(-id "@loader_path/$name")
     while IFS= read -r ref; do
@@ -132,7 +133,9 @@ cp run.sh "$dest/"
 chmod +x "$dest/run.sh"
 cp scripts/prepare.py scripts/link_modules.py scripts/link_libc.py scripts/content_profile.py "$dest/scripts/"
 
-version=$(git describe --always --dirty)
+# "-dirty": tracked files differ. Submodules are ignored (build.sh patches fsr-vulkan's working tree).
+version=$(git describe --always)
+git diff --quiet --ignore-submodules HEAD || version+=-dirty
 cp packaging/macos/README-macOS.txt "$dest/"
 printf '\nBuild: %s\n' "$version" >> "$dest/README-macOS.txt"
 
@@ -177,6 +180,27 @@ apache 'MoltenVK (https://github.com/KhronosGroup/MoltenVK)' \
     'Copyright (c) 2015-2026 The Brenwill Workshop Ltd.' MoltenVK-LICENSE.txt
 apache 'Vulkan-Loader (https://github.com/KhronosGroup/Vulkan-Loader)' \
     'Copyright (c) 2014-2026 The Khronos Group Inc., Valve Corporation, LunarG Inc.' Vulkan-Loader-LICENSE.txt
+
+# ---- leak check -------------------------------------------------------------------------------
+
+# Nothing in the package may name the build machine: no /Users/ path, home folder or user name.
+# Two exact strings are allowed because they do not come from this machine's build: the public source address in
+# README-macOS.txt, and the folder LunarG compiled into their Vulkan loader.
+user=$(id -un)
+leaks=0
+while IFS= read -r file; do
+    allow=(-e 's|https://github.com/akserg/uncharted_pc|<source>|g')
+    [[ $file == "$dest/bin/libvulkan.1.dylib" ]] && allow+=(-e 's|/Users/lunarg/|<lunarg>/|g')
+    found=$({ printf '%s\n' "${file#"$dest"/}"; if [[ -L $file ]]; then readlink "$file"; else cat "$file"; fi; } |
+        LC_ALL=C tr -c '[:print:]\n' '\n' | LC_ALL=C sed "${allow[@]}" |
+        { LC_ALL=C grep -F -e /Users/ -e "$HOME" -e "$user" || true; })
+    [[ -z $found ]] && continue
+    echo "LEAK: ${file#"$dest"/}: $(wc -l <<< "$found" | tr -d ' ') match(es)" >&2
+    head -20 <<< "$found" | cut -c1-200 | sed 's/^/    /' >&2
+    leaks=1
+done < <(find "$dest" -type f -o -type l)
+[[ $leaks == 0 ]] || die 'the package names the build machine (see above)'
+echo "Leak check: no build-machine path or user name in the package"
 
 # ---- zip, then dist/uncharted-macos -----------------------------------------------------------
 

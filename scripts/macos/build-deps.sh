@@ -7,7 +7,11 @@
 set -euo pipefail
 
 export VULKAN_SDK=${VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}
-export BB_DEPS=${BB_DEPS:-$HOME/.local/uncharted-x86_64}
+export BB_DEPS=${BB_DEPS:-$HOME/.local/uncharted-x86_64-v2}
+# The package ships some of these libraries: none may store a path of this machine. OpenSSL and FFmpeg record their
+# prefix, so they are configured for $NEUTRAL and installed into $BB_DEPS through DESTDIR (install_relocated). For
+# __FILE__ strings the CMake and Make builds map $BB_DEPS (sources included) to $NEUTRAL.
+NEUTRAL=/opt/uncharted-deps
 # LIBDIR (not PATH): never fall back to /opt/homebrew/lib/pkgconfig.
 export PKG_CONFIG_LIBDIR=$BB_DEPS/lib/pkgconfig
 export CMAKE_PREFIX_PATH=$BB_DEPS
@@ -30,9 +34,35 @@ cmake_flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_6
     -DCMAKE_INSTALL_NAME_DIR="$BB_DEPS/lib" -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_PREFIX_PATH="$BB_DEPS"
     -DCMAKE_IGNORE_PREFIX_PATH='/opt/homebrew;/usr/local')
+path_map="-ffile-prefix-map=$BB_DEPS=$NEUTRAL"
+cmake_flags+=(-DCMAKE_C_FLAGS="$path_map" -DCMAKE_CXX_FLAGS="$path_map")
 arch_flags=(-arch x86_64 -mmacosx-version-min=15.4)
 
 step() { echo; echo "=== $* ($(date +%H:%M:%S))"; }
+
+# install_relocated <stage>: moves a `make install DESTDIR=<stage>` of prefix $NEUTRAL into $BB_DEPS, pointing the
+# install names, library references and .pc files at $BB_DEPS (what builds on this machine need).
+install_relocated() {
+    local stage=$1 root=$1$NEUTRAL file id ref args
+    while IFS= read -r file; do
+        file -b "$file" | grep -q '^Mach-O' || continue
+        args=()
+        # The library keeps its own install name (libavcodec.60.dylib, not the file's full version number).
+        id=$(otool -D "$file" | sed -n 2p)
+        [[ $id == "$NEUTRAL"/* ]] && args+=(-id "$BB_DEPS${id#"$NEUTRAL"}")
+        while IFS= read -r ref; do
+            args+=(-change "$ref" "$BB_DEPS${ref#"$NEUTRAL"}")
+        done < <(otool -L "$file" | awk -v p="$NEUTRAL/" '/^\t/ && index($1, p) == 1 { print $1 }')
+        [[ ${#args[@]} -gt 0 ]] || continue
+        install_name_tool "${args[@]}" "$file" 2> >(grep -v 'invalidate the code signature' >&2)
+        codesign --force --sign - "$file" 2> >(grep -v 'replacing existing signature' >&2)
+    done < <(find "$root/lib" "$root/bin" -type f 2>/dev/null)
+    for file in "$root"/lib/pkgconfig/*.pc; do
+        sed -i '' "s|$NEUTRAL|$BB_DEPS|g" "$file"
+    done
+    cp -R "$root/." "$BB_DEPS/"
+    rm -rf -- "$stage"
+}
 
 # fetch <name> <url>: downloads and extracts into $SRC/<name> (strip one directory level).
 fetch() {
@@ -84,7 +114,7 @@ if [[ ! -f $BB_DEPS/lib/cmake/zycore/zycore-config.cmake || ! -f $BB_DEPS/lib/li
     cmake --install "$SRC/zydis/build-zycore-x86_64"
     # With a system Zycore, Zydis links the bare name "Zycore" (no imported target): give the
     # compiler and linker the prefix explicitly.
-    cmake_lib zydis . -DCMAKE_C_FLAGS="-I$BB_DEPS/include" -DCMAKE_SHARED_LINKER_FLAGS="-L$BB_DEPS/lib" \
+    cmake_lib zydis . -DCMAKE_C_FLAGS="$path_map -I$BB_DEPS/include" -DCMAKE_SHARED_LINKER_FLAGS="-L$BB_DEPS/lib" \
         -DZYAN_SYSTEM_ZYCORE=ON -DZYDIS_BUILD_SHARED_LIB=ON -DZYDIS_BUILD_EXAMPLES=OFF \
         -DZYDIS_BUILD_TOOLS=OFF -DZYDIS_BUILD_DOXYGEN=OFF
 fi
@@ -95,7 +125,7 @@ if [[ ! -f $BB_DEPS/lib/pkgconfig/libxxhash.pc ]]; then
     fetch xxhash https://github.com/Cyan4973/xxHash/archive/refs/tags/v0.8.2.tar.gz
     make -C "$SRC/xxhash" clean >/dev/null
     # Static archive only (nothing needs the dylib, and its Makefile rule rejects -arch flags).
-    make -C "$SRC/xxhash" -j "$JOBS" CC=clang CFLAGS="-O3 -fPIC ${arch_flags[*]}" \
+    make -C "$SRC/xxhash" -j "$JOBS" CC=clang CFLAGS="-O3 -fPIC ${arch_flags[*]} $path_map" \
         LDFLAGS="${arch_flags[*]}" PREFIX="$BB_DEPS" libxxhash.a libxxhash.pc
     mkdir -p "$BB_DEPS/lib/pkgconfig"
     cp "$SRC/xxhash/libxxhash.a" "$BB_DEPS/lib/"
@@ -116,10 +146,12 @@ if [[ ! -f $BB_DEPS/lib/libssl.dylib ]]; then
     step OpenSSL 3.0.15
     fetch openssl https://github.com/openssl/openssl/releases/download/openssl-3.0.15/openssl-3.0.15.tar.gz
     ( cd "$SRC/openssl"
-      ./Configure darwin64-x86_64-cc shared no-tests --prefix="$BB_DEPS" \
-          --openssldir="$BB_DEPS/ssl" --libdir=lib -mmacosx-version-min=15.4
+      # openssldir (openssl.cnf, cert.pem): macOS's own root-owned folder, present on every Mac.
+      ./Configure darwin64-x86_64-cc shared no-tests --prefix="$NEUTRAL" \
+          --openssldir=/private/etc/ssl --libdir=lib -mmacosx-version-min=15.4
       make -j "$JOBS" build_sw
-      make install_sw )
+      make install_sw DESTDIR="$SRC/openssl/stage" )
+    install_relocated "$SRC/openssl/stage"
 fi
 
 # --- protobuf 3.21.12 (v21.12; newer needs abseil). protoc is x86_64 and runs under Rosetta. --
@@ -137,14 +169,17 @@ if [[ ! -f $BB_DEPS/lib/pkgconfig/libavcodec.pc ]]; then
     # Decoders are left at their defaults: avplayer opens arbitrary streams (codec chosen from the
     # stream), videodec needs H.264/HEVC, runtime_ajm.c needs MP3/AAC.
     ( cd "$SRC/ffmpeg"
-      ./configure --prefix="$BB_DEPS" --arch=x86_64 --target-os=darwin --enable-cross-compile \
-          --cc="clang -arch x86_64" --cxx="clang++ -arch x86_64" --x86asmexe="$(command -v nasm)" \
-          --extra-cflags="${arch_flags[*]}" --extra-ldflags="${arch_flags[*]}" \
-          --install-name-dir="$BB_DEPS/lib" --enable-shared --disable-static --disable-programs \
+      # The configure line is stored in every FFmpeg library: no paths of this machine in it (nasm from PATH).
+      ./configure --prefix="$NEUTRAL" --arch=x86_64 --target-os=darwin --enable-cross-compile \
+          --cc="clang -arch x86_64" --cxx="clang++ -arch x86_64" --x86asmexe=nasm \
+          --extra-cflags="${arch_flags[*]}" \
+          --extra-ldflags="${arch_flags[*]} -Wl,-headerpad_max_install_names" \
+          --install-name-dir="$NEUTRAL/lib" --enable-shared --disable-static --disable-programs \
           --disable-doc --disable-network --disable-autodetect --enable-zlib --disable-iconv \
           --disable-avdevice --disable-avfilter --enable-pic
       make -j "$JOBS"
-      make install )
+      make install DESTDIR="$SRC/ffmpeg/stage" )
+    install_relocated "$SRC/ffmpeg/stage"
 fi
 
 # --- epoll-shim 0.0.20240608 (static; kqueue-backed <sys/epoll.h> for the PS4 net library, as

@@ -109,7 +109,7 @@ darwin=()      # extra cmake arguments
 arch_flags=()  # added to every compile and link line
 if [[ $(uname -s) == Darwin ]]; then
     export VULKAN_SDK=${VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}
-    export BB_DEPS=${BB_DEPS:-$HOME/.local/uncharted-x86_64}
+    export BB_DEPS=${BB_DEPS:-$HOME/.local/uncharted-x86_64-v2}
     # LIBDIR, not PATH: no fallback to /opt/homebrew/lib/pkgconfig. The SDK provides vulkan.pc.
     export PKG_CONFIG_LIBDIR=$BB_DEPS/lib/pkgconfig:$VULKAN_SDK/lib/pkgconfig
     export CMAKE_PREFIX_PATH=$BB_DEPS
@@ -117,7 +117,13 @@ if [[ $(uname -s) == Darwin ]]; then
     export PATH=$VULKAN_SDK/bin:$PATH   # glslang
     [[ -f $BB_DEPS/lib/pkgconfig/sdl3.pc ]] || { echo "Dependencies missing: run scripts/macos/build-deps.sh" >&2; exit 1; }
     CC=${CC:-clang}
+    # __FILE__ strings (asserts, logs) must not name this machine: repository files become relative, the rest of
+    # $HOME gets neutral prefixes. The last matching option wins. Only macros are mapped: debug info keeps the real
+    # paths for lldb, and package.sh strips it from the packaged copies.
+    path_map="-fmacro-prefix-map=$HOME/=/opt/home/ -fmacro-prefix-map=$BB_DEPS/=/opt/uncharted-deps/ -fmacro-prefix-map=$PWD/="
     arch_flags=(-arch x86_64 -mmacosx-version-min=15.4)
+    read -r -a path_map_args <<< "$path_map"
+    arch_flags+=("${path_map_args[@]}")
     # PGO profiles are GCC-format; LTO starts off. Old CMake projects (sirit, FSR) need the policy floor.
     BB_PGO=${BB_PGO:-off}; BB_LTO=${BB_LTO:-OFF}
     darwin=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_OSX_ARCHITECTURES=x86_64
@@ -126,7 +132,7 @@ if [[ $(uname -s) == Darwin ]]; then
     # M5b experiments (Darwin only): BB_OPT replaces -O2 for libbbgpu (e.g. -O3), BB_HOST_FLAGS are extra compile
     # flags for it (e.g. "-mavx2 -mfma -mbmi -mbmi2").
     [[ -n ${BB_OPT:-} ]] && darwin+=("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=$BB_OPT -g -DNDEBUG" "-DCMAKE_C_FLAGS_RELWITHDEBINFO=$BB_OPT -g -DNDEBUG")
-    [[ -n ${BB_HOST_FLAGS:-} ]] && darwin+=("-DCMAKE_CXX_FLAGS=$BB_HOST_FLAGS" "-DCMAKE_C_FLAGS=$BB_HOST_FLAGS")
+    darwin+=("-DCMAKE_CXX_FLAGS=$path_map ${BB_HOST_FLAGS:-}" "-DCMAKE_C_FLAGS=$path_map ${BB_HOST_FLAGS:-}")
 fi
 if [[ -z ${CC:-} ]]; then
     CC=$(command -v cc || command -v gcc || true)

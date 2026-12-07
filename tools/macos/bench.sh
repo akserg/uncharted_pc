@@ -35,6 +35,7 @@
 # user/ itself is never written: the runs use their own copy, and its save data is restored from a snapshot
 # (BENCH_SNAPSHOT, taken on the first run) before every run, so every run starts from the same
 # checkpoint. Delete the user directory and the snapshot to take the current save of user/ instead.
+# BB_JITTER_PS is run.sh's default. Benchmarks made before cbabf67 used the old value, f614041e.
 set -uo pipefail
 export LC_ALL=C
 PORT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -77,8 +78,10 @@ export BB_CONFIG=${BB_CONFIG:-$PORT/bbport.ini} BB_INPUT_CONFIG=${BB_INPUT_CONFI
 export BB_GPU_USER_DIR=$USER_DIR BB_VBLANK_HZ=${BB_VBLANK_HZ:-60}
 export BB_VELOCITY_PS=${BB_VELOCITY_PS:-f4b18264} BB_UPSCALE_BEFORE_CS=${BB_UPSCALE_BEFORE_CS:-aec539f0}
 export BB_HUDLESS_PS=${BB_HUDLESS_PS:-484cdbf5} BB_LOADEXEC_FILE=$PORT/out/loadexec.txt
-export BB_JITTER_PS=${BB_JITTER_PS-f614041e}
 . "$PORT/run.sh"           # sourced: GAME_VARS and game_defaults only
+# run.sh sets this default below the point where sourcing returns: take its line (a caller's value wins).
+jitter_default=$(grep '^export BB_JITTER_PS=' "$PORT/run.sh") || { echo "no BB_JITTER_PS default in run.sh" >&2; exit 1; }
+eval "$jitter_default"
 game_defaults "$file"
 echo "$GAME_LINE"
 export BB_PAD_REPLAY=$ROUTE
