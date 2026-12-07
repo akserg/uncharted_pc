@@ -6,6 +6,7 @@
 #include "bbport_copy.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -125,9 +126,14 @@ public:
     /// guest copy): a GPU result the guest reads in place (Rasterizer::ReadBackSmallWrittenBuffers).
     bool DeferGuestCopy(VAddr src, VAddr dst, u64 size, bool guest_part = true, bool gated = true);
     u64 PendingLanding() const;
+    /// bbport: sequence number of the last gated landing registered (LandingGate::Registered).
+    u64 RegisteredLanding() const {
+        return landing_registered.load(std::memory_order_acquire);
+    }
     bool LandingGateActive() const;
     void WaitLanding(u64 seq);
-    void RunAfterLanding(u64 seq, std::function<void()> fn);
+    /// `off_caller`: never runs `fn` on the calling thread (LandingGate::Post).
+    void RunAfterLanding(u64 seq, std::function<void()> fn, bool off_caller = false);
     /// Ends the landing thread: nothing more is deferred, every wait on it lets go, what is
     /// pending is dropped (~BufferCache; idempotent).
     void StopLanding();
@@ -144,6 +150,9 @@ public:
 
     /// Return true when a region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(VAddr addr, size_t size);
+
+    /// bbport: the scheduler tick of the latest GPU write into the range (0: none tracked).
+    [[nodiscard]] u64 LatestGpuWriteTick(VAddr addr, u64 size);
 
     /// bbport: whether buffers the GPU wrote cover any byte of the range. The page tracker
     /// (IsRegionGpuModified) flags whole 4 KiB pages, and so the bytes next to GPU data.
@@ -164,6 +173,12 @@ public:
 
     /// Commits pending sparse buffer memory binds. Must be called before every scheduler submit.
     void SubmitPendingArenaBinds(Vulkan::SubmitInfo& info);
+
+    /// bbport (from BilalReloaded's Uncharted port, GPL v2; his #95): gives back the arena memory
+    /// of 1 MiB windows the game has not used for a while, once the arenas hold more than their
+    /// limit. Called per submission on the GPU thread with the draw pipe drained (does its work
+    /// every 2 s).
+    void ReclaimArenaMemory();
 
     /// bbport: the arenas' guest and GPU address ranges and the resident block ranges (GPU
     /// crash report).
@@ -263,6 +278,15 @@ private:
     bool ExecuteLanding(Landing& landing);
     bool WaitLandingTick(u64 tick);
     std::atomic<bool> landing_exited{false};
+    /// bbport readback guard (from BilalReloaded's Uncharted port, GPL v2): a landing writes its
+    /// GPU bytes only into 64-byte lines the game left as they were when it was registered
+    /// (Landing::before). The landing being executed (under landing_mutex), the number of queued
+    /// landings with a snapshot, and the snapshots' upkeep when GPU data reaches guest memory
+    /// another way (a download), which is not the game's write.
+    Landing* landing_current{nullptr};
+    std::atomic<u32> guarded_landings{0};
+    void LandGuarded(Landing& landing, const u8* staged);
+    void NoteGpuBytesWritten(VAddr address, const u8* data, u64 size);
 
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;
@@ -307,6 +331,40 @@ private:
     u32 block_shift{};
     u32 blocks_per_arena_page{};
     u32 blocks_per_arena_page_shift{};
+
+    /// bbport (ReclaimArenaMemory, from BilalReloaded's Uncharted port, GPL v2): the 2 s epoch in
+    /// which each 1 MiB window of guest GPU memory was last used through an arena (0: never), the
+    /// scheduler tick at the start of each recent epoch, and arena memory given back (bound again
+    /// before new memory is carved; quarantined until its unbinds are submitted).
+    static constexpr u32 ReclaimWindowBits = 20;
+    static constexpr u32 ReclaimEpochRing = 64;
+    std::unique_ptr<std::atomic<u16>[]> window_epoch{
+        new std::atomic<u16>[u64{1} << (ADDRESS_SPACE_BITS - ReclaimWindowBits)]{}};
+    std::atomic<u16> reclaim_epoch{1};
+    std::chrono::steady_clock::time_point next_reclaim_epoch{};
+    std::array<u64, ReclaimEpochRing> epoch_start_tick{};
+    struct FreeRun {
+        vk::DeviceMemory memory;
+        u64 offset; ///< bytes into `memory`
+        u64 blocks;
+    };
+    std::vector<FreeRun> free_runs, quarantined_runs;
+    u64 bound_blocks{0};
+    bool has_pending_unbinds{false};
+    void TouchArenaWindows(u64 first_block, u64 last_block) {
+        const u16 epoch = reclaim_epoch.load(std::memory_order_relaxed);
+        const u64 last = std::min<u64>((last_block << block_shift) >> ReclaimWindowBits,
+                                       (u64{1} << (ADDRESS_SPACE_BITS - ReclaimWindowBits)) - 1);
+        for (u64 w = (first_block << block_shift) >> ReclaimWindowBits; w <= last; ++w) {
+            if (window_epoch[w].load(std::memory_order_relaxed) != epoch) {
+                window_epoch[w].store(epoch, std::memory_order_relaxed);
+            }
+        }
+    }
+    /// Releases the resident blocks in [first_block, end_block); returns how many.
+    u64 ReleaseArenaBlocks(u64 first_block, u64 end_block);
+    /// Drops pending unbinds of `arena` inside [first_block, end_block) (bound again).
+    void TrimPendingUnbinds(const Buffer* arena, u64 first_block, u64 end_block);
 };
 
 } // namespace VideoCore

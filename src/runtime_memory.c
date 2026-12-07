@@ -66,16 +66,63 @@ _Static_assert(sizeof(VirtualQueryInfo)==72,"PS4 virtual query info layout");
 _Static_assert(sizeof(BatchEntry)==32,"PS4 batch map entry layout");
 
 /* Region table lock. Lookups (GPU per-draw queries, VirtualQuery, GPU page
- * protection) share it; map/unmap/protect take it exclusively. Both nest: code
- * under the lock may write guest memory, and a GPU-tracked page then faults into
- * runtime_memory_gpu_protect on the same thread. Readers nest because glibc's
- * default rwlock prefers readers; a thread holding it exclusively skips relocking. */
+ * protection) share it; map/unmap/protect take it exclusively. A thread holding it
+ * exclusively skips relocking. bbport: results for the guest are written to guest memory
+ * after unlocking (code review 2026-11-01): a write to a GPU-tracked page faults, and the
+ * fault handler waits for page-manager locks the GPU thread may hold while it waits for this
+ * lock, or takes this lock again as a reader, which winpthreads' rwlock (a waiting writer
+ * blocks new readers) does not allow on the same thread either. */
 static pthread_rwlock_t lock=PTHREAD_RWLOCK_INITIALIZER;
 static __thread unsigned exclusive_depth;
 /* Odd while a writer holds the lock; readers' region caches are valid for one even value. */
 static uint64_t table_generation;
+/* bbport (from BilalReloaded's Uncharted port, GPL v2): time spent in guest memory maps, unmaps
+ * and releases, and waiting for the region lock exclusively (U1: a second without frames before a
+ * cutscene while the game unmapped ~100 1 MiB blocks). map_time_report prints a line when they
+ * took 20 ms or more since the last one (at most every 250 ms). */
+static uint64_t mono_ns(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER frequency;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (uint64_t)((double)now.QuadPart*1e9/(double)frequency.QuadPart);
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    return (uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint64_t)now.tv_nsec;
+#endif
+}
+static uint64_t mt_lock_wait_ns, mt_lock_waits, mt_maps, mt_map_ns, mt_unmaps, mt_unmap_ns,
+    mt_releases, mt_release_ns, mt_carves, mt_carve_ns, mt_carve_span, mt_last_report_ns;
+static uint64_t mt_take(uint64_t *counter) { return __atomic_exchange_n(counter,0,__ATOMIC_RELAXED); }
+static void map_time_report(void) {
+    const uint64_t now=mono_ns();
+    uint64_t last=__atomic_load_n(&mt_last_report_ns,__ATOMIC_RELAXED);
+    if (now-last<UINT64_C(250000000)) return;
+    const uint64_t total=__atomic_load_n(&mt_map_ns,__ATOMIC_RELAXED)+__atomic_load_n(&mt_unmap_ns,__ATOMIC_RELAXED)+
+                         __atomic_load_n(&mt_release_ns,__ATOMIC_RELAXED);
+    if (total<UINT64_C(20000000)) return;
+    if (!__atomic_compare_exchange_n(&mt_last_report_ns,&last,now,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) return;
+    const uint64_t maps=mt_take(&mt_maps), map_ns=mt_take(&mt_map_ns), unmaps=mt_take(&mt_unmaps),
+                   unmap_ns=mt_take(&mt_unmap_ns), releases=mt_take(&mt_releases), release_ns=mt_take(&mt_release_ns),
+                   waits=mt_take(&mt_lock_waits), wait_ns=mt_take(&mt_lock_wait_ns), carves=mt_take(&mt_carves),
+                   carve_ns=mt_take(&mt_carve_ns), span=mt_take(&mt_carve_span);
+    printf("Runtime: memory map time: %" PRIu64 " maps %.1f ms, %" PRIu64 " unmaps %.1f ms, %" PRIu64 " releases %.1f ms; "
+           "region lock waits %" PRIu64 " (%.1f ms); host carves %" PRIu64 " (%.1f ms, largest span %.1f MiB)\n",
+           maps,map_ns/1e6,unmaps,unmap_ns/1e6,releases,release_ns/1e6,waits,wait_ns/1e6,carves,carve_ns/1e6,
+           span/1048576.0);
+}
 static void write_lock(void) {
-    if (!exclusive_depth++) { pthread_rwlock_wrlock(&lock); __atomic_add_fetch(&table_generation,1,__ATOMIC_ACQ_REL); }
+    if (!exclusive_depth++) {
+        if (pthread_rwlock_trywrlock(&lock)) {
+            const uint64_t start=mono_ns();
+            pthread_rwlock_wrlock(&lock);
+            __atomic_add_fetch(&mt_lock_wait_ns,mono_ns()-start,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&mt_lock_waits,1,__ATOMIC_RELAXED);
+        }
+        __atomic_add_fetch(&table_generation,1,__ATOMIC_ACQ_REL);
+    }
 }
 static void write_unlock(void) {
     if (!--exclusive_depth) { __atomic_add_fetch(&table_generation,1,__ATOMIC_RELEASE); pthread_rwlock_unlock(&lock); }
@@ -122,7 +169,7 @@ static DWORD win_prot(int prot) {
 }
 static void win_fail(const char *what, uintptr_t address, uint64_t size) {
     fprintf(stderr,"STOP: %s failed at %p (+0x%" PRIx64 "), error %lu\n",what,(void *)address,size,GetLastError());
-    exit(21);
+    runtime_quit(21);
 }
 static size_t region_index(uintptr_t a) { /* first region with end > a */
     size_t lo=0, hi=region_count;
@@ -210,12 +257,13 @@ static size_t save_protections(uintptr_t start, uintptr_t end, ProtRun **runs, s
     return count;
 }
 /* Leaves [a,b) as exactly one unmapped placeholder; returns its region index. */
-static size_t carve_host(uintptr_t a, uintptr_t b) {
+static size_t carve_host_regions(uintptr_t a, uintptr_t b) {
     size_t first=region_index(a), last=first;
     if (first==region_count || regions[first].start>a) win_fail("guest range outside the reservation",a,b-a);
     while (last<region_count && regions[last].start<b) ++last;
     if (regions[last-1].end<b) win_fail("guest range outside the reservation",a,b-a);
     uintptr_t lo=regions[first].start, hi=regions[last-1].end;
+    if (hi-lo>__atomic_load_n(&mt_carve_span,__ATOMIC_RELAXED)) __atomic_store_n(&mt_carve_span,hi-lo,__ATOMIC_RELAXED);
     HostRegion left=regions[first], right=regions[last-1];
     int keep_left=left.mapped && lo<a, keep_right=right.mapped && b<hi;
     if (first==last-1 && !left.mapped && lo==a && hi==b) return first;
@@ -259,11 +307,45 @@ static size_t carve_host(uintptr_t a, uintptr_t b) {
     free(runs);
     return at;
 }
+static size_t carve_host(uintptr_t a, uintptr_t b) {
+    const uint64_t start=mono_ns();
+    const size_t at=carve_host_regions(a,b);
+    __atomic_add_fetch(&mt_carves,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&mt_carve_ns,mono_ns()-start,__ATOMIC_RELAXED);
+    return at;
+}
+/* bbport (from BilalReloaded's Uncharted port, GPL v2; his #52): a guest mapping is made of views
+ * of at most VIEW_CHUNK bytes, cut at VIEW_CHUNK-aligned guest addresses. Windows only unmaps whole
+ * views: unmapping 1 MiB of a large mapping (carve_host) unmapped all of it, mapped the rest again
+ * and restored every page's protection, about 23 ms each time. Drake's Fortune unmaps ~100 1 MiB
+ * pieces before some cutscenes: a 1-1.8 s freeze. Now it touches at most the two chunks at the
+ * ends of the range. Mappings whose address or offset is not 64 KiB aligned stay one view (view
+ * offsets keep the alignment Windows asks for). BB_VIEW_CHUNKS=0 maps every range as one view. */
+#define VIEW_CHUNK (UINT64_C(2)<<20)
+static int view_chunks(void) {
+    static int on=-1;
+    if (on<0) { const char *env=getenv("BB_VIEW_CHUNKS"); on=!(env && env[0]=='0'); }
+    return on;
+}
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
     size_t i=carve_host(address,address+size);
     if (reserved) return 0;
-    regions[i].phys=phys; regions[i].mapped=1;
-    view_map(&regions[i],win_prot(prot));
+    const DWORD protect=win_prot(prot);
+    const uintptr_t end=address+size;
+    const int chunked=view_chunks() && !(address&0xffff) && !(phys&0xffff);
+    for (uintptr_t at=address; at<end; ++i) {
+        uintptr_t next=chunked ? (at/VIEW_CHUNK+1)*VIEW_CHUNK : end;
+        if (next>end) next=end;
+        if (next<end) { /* split the rest off: [at,next) stays at regions[i] */
+            if (!VirtualFree((void *)at,next-at,MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER))
+                win_fail("splitting a placeholder",at,next-at);
+            regions[i].end=next;
+            region_insert(i+1,(HostRegion){next,end,0,0});
+        }
+        regions[i].phys=phys+(at-address); regions[i].mapped=1;
+        view_map(&regions[i],protect);
+        at=next;
+    }
     return 0;
 }
 static int host_unmap(uintptr_t address, uint64_t size) { carve_host(address,address+size); return 0; }
@@ -422,7 +504,7 @@ static void queue_hook(int kind, uintptr_t address, uint64_t size) {
     if (pending_count==pending_capacity) {
         size_t capacity=pending_capacity ? pending_capacity*2 : 256;
         PendingHook *grown=realloc(pending,capacity*sizeof(*pending));
-        if (!grown) { fputs("STOP: out of memory for GPU memory notifications\n",stderr); exit(21); }
+        if (!grown) { fputs("STOP: out of memory for GPU memory notifications\n",stderr); runtime_quit(21); }
         pending=grown; pending_capacity=capacity;
     }
     pending[pending_count++]=(PendingHook){kind,address,size};
@@ -622,10 +704,16 @@ static int memory_log(void) {
 }
 static ABI int32_t direct_map(void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
     void *requested=out ? *out : NULL;
+    void *where=requested;
+    const uint64_t start=mono_ns();
     write_lock();
-    int32_t result=map_direct_locked(out,size,prot,flags,physical,alignment);
+    int32_t result=map_direct_locked(out ? &where : NULL,size,prot,flags,physical,alignment);
     write_unlock();
+    if (out && !result) *out=where;
     flush_hooks();
+    __atomic_add_fetch(&mt_maps,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&mt_map_ns,mono_ns()-start,__ATOMIC_RELAXED);
+    map_time_report();
     if (memory_log())
         printf("Memory: map direct want=%p size=0x%" PRIx64 " prot=0x%x flags=0x%x phys=0x%" PRIx64 " align=0x%" PRIx64 " -> %p result=0x%x\n",
                requested,size,prot,flags,(uint64_t)physical,alignment,out ? *out : NULL,(unsigned)result);
@@ -652,6 +740,7 @@ static int32_t unmap_locked(uintptr_t start, uint64_t size) {
     return 0;
 }
 static ABI int32_t direct_unmap(void *address, uint64_t size) {
+    const uint64_t start=mono_ns();
     /* The GPU forgets the range before it disappears (as shadPS4's early GPU unmap). */
     if (hook_unmap && !((uintptr_t)address%PAGE) && size) hook_unmap((uintptr_t)address,align_up(size,PAGE));
     write_lock();
@@ -659,12 +748,16 @@ static ABI int32_t direct_unmap(void *address, uint64_t size) {
     int32_t result=unmap_locked((uintptr_t)address,size);
     pending_count=before; /* already notified above */
     write_unlock();
+    __atomic_add_fetch(&mt_unmaps,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&mt_unmap_ns,mono_ns()-start,__ATOMIC_RELAXED);
+    map_time_report();
     if (memory_log()) printf("Memory: unmap %p size=0x%" PRIx64 " result=0x%x\n",address,size,(unsigned)result);
     return result;
 }
 static ABI int32_t direct_release(uint64_t start, uint64_t size) {
     if (start % PAGE || size % PAGE) return INVALID;
     if (!size) return 0;
+    const uint64_t release_start=mono_ns();
     write_lock();
     if (!direct_range_allocated(start,size)) { write_unlock(); return INVALID; }
     /* Mappings of released physical pages disappear with them. */
@@ -693,6 +786,9 @@ static ABI int32_t direct_release(uint64_t start, uint64_t size) {
     host_discard(start,size); /* zero on reuse */
     write_unlock();
     flush_hooks();
+    __atomic_add_fetch(&mt_releases,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&mt_release_ns,mono_ns()-release_start,__ATOMIC_RELAXED);
+    map_time_report();
     if (memory_log()) printf("Memory: release direct phys=0x%" PRIx64 " size=0x%" PRIx64 "\n",start,size);
     return 0;
 }
@@ -708,9 +804,11 @@ static int32_t map_flexible_locked(void **inout, uint64_t size, int prot, int fl
 }
 static ABI int32_t map_flexible(void **inout, uint64_t size, int prot, int flags) {
     if (memory_log()) printf("Memory: map flexible want=%p size=0x%" PRIx64 " prot=0x%x flags=0x%x\n",inout ? *inout : NULL,size,prot,flags);
+    void *where=inout ? *inout : NULL;
     write_lock();
-    int32_t result=map_flexible_locked(inout,size,prot,flags);
+    int32_t result=map_flexible_locked(inout ? &where : NULL,size,prot,flags);
     write_unlock();
+    if (inout && !result) *inout=where;
     flush_hooks();
     if (!result) printf("Runtime: mapped flexible memory %p, size=%" PRIu64 ", prot=0x%x\n", *inout, size, prot);
     else fprintf(stderr,"Runtime: flexible map of %" PRIu64 " bytes failed (0x%x), in use=%" PRIu64 "\n",
@@ -764,11 +862,13 @@ static ABI int32_t query_protection(void *address, void **start, void **end, uin
     size_t first=i, last=i;
     while (first && vmas[first-1].end==vmas[first].start && vmas[first-1].kind!=KIND_RESERVED && vmas[first-1].prot==vmas[i].prot) --first;
     while (last+1<vma_count && vmas[last+1].start==vmas[last].end && vmas[last+1].kind!=KIND_RESERVED && vmas[last+1].prot==vmas[i].prot) ++last;
-    if (start) *start=(void *)vmas[first].start;
-    if (end) *end=(void *)vmas[last].end;
-    if (prot) *prot=(uint32_t)vmas[i].prot;
+    const uintptr_t run_start=vmas[first].start, run_end=vmas[last].end;
+    const uint32_t run_prot=(uint32_t)vmas[i].prot;
     __atomic_add_fetch(&queries,1,__ATOMIC_RELAXED);
     read_unlock();
+    if (start) *start=(void *)run_start;
+    if (end) *end=(void *)run_end;
+    if (prot) *prot=run_prot;
     return 0;
 }
 static ABI int32_t virtual_query(const void *address, int flags, VirtualQueryInfo *info, uint64_t info_size) {
@@ -777,23 +877,27 @@ static ABI int32_t virtual_query(const void *address, int flags, VirtualQueryInf
     size_t i=vma_index((uintptr_t)address);
     if (i==vma_count || (vmas[i].start>(uintptr_t)address && !(flags & 1))) { read_unlock(); return ACCESS; }
     Vma v=vmas[i];
-    memset(info,0,sizeof(*info));
-    info->start=v.start; info->end=v.end;
-    info->offset=v.kind==KIND_DIRECT ? v.phys : 0;
-    info->protection=v.prot; info->memory_type=v.type;
-    info->flags=(v.kind==KIND_FLEXIBLE ? 1u : 0) | (v.kind==KIND_DIRECT ? 2u : 0) | (v.kind!=KIND_RESERVED ? 16u : 0);
-    strcpy(info->name, v.kind==KIND_RESERVED ? "reserved" : v.kind==KIND_DIRECT ? "direct" : "flexible");
     __atomic_add_fetch(&queries,1,__ATOMIC_RELAXED);
     read_unlock();
+    VirtualQueryInfo result;
+    memset(&result,0,sizeof(result));
+    result.start=v.start; result.end=v.end;
+    result.offset=v.kind==KIND_DIRECT ? v.phys : 0;
+    result.protection=v.prot; result.memory_type=v.type;
+    result.flags=(v.kind==KIND_FLEXIBLE ? 1u : 0) | (v.kind==KIND_DIRECT ? 2u : 0) | (v.kind!=KIND_RESERVED ? 16u : 0);
+    strcpy(result.name, v.kind==KIND_RESERVED ? "reserved" : v.kind==KIND_DIRECT ? "direct" : "flexible");
+    memcpy(info,&result,sizeof(result));
     return 0;
 }
 static ABI int32_t direct_memory_type(uint64_t phys, int *type, void **start, void **end) {
     read_lock();
     for (int i=0;i<LIMIT;++i) if (blocks[i].used && phys>=blocks[i].start && phys-blocks[i].start<blocks[i].size) {
-        if (type) *type=blocks[i].type;
-        if (start) *start=(void *)(uintptr_t)blocks[i].start;
-        if (end) *end=(void *)(uintptr_t)(blocks[i].start+blocks[i].size);
-        read_unlock(); return 0;
+        const Block b=blocks[i];
+        read_unlock();
+        if (type) *type=b.type;
+        if (start) *start=(void *)(uintptr_t)b.start;
+        if (end) *end=(void *)(uintptr_t)(b.start+b.size);
+        return 0;
     }
     read_unlock();
     return ACCESS;
@@ -801,23 +905,32 @@ static ABI int32_t direct_memory_type(uint64_t phys, int *type, void **start, vo
 static ABI int32_t batch_map2(BatchEntry *entries, int count, int *processed, int flags) {
     if (!entries || count<0) return INVALID;
     int32_t result=0; int done=0;
+    /* The mapped addresses are written to the guest's entries after the lock is released (a
+     * write to a GPU-tracked page faults, and the fault handler must not wait behind this lock). */
+    void **starts=count ? malloc((size_t)count*sizeof(*starts)) : NULL;
     write_lock();
     for (; done<count; ++done) {
         BatchEntry *e=&entries[done];
         if (memory_log())
             printf("Memory: batch op=%d start=%p length=0x%" PRIx64 " offset=0x%" PRIx64 " prot=0x%x type=%d flags=0x%x\n",
                    (int)e->operation,e->start,(uint64_t)e->length,(uint64_t)e->offset,(unsigned)(uint8_t)e->prot,(int)e->type,flags);
+        void *where=e->start;
         switch (e->operation) {
-        case 0: result=map_direct_locked(&e->start,e->length,(uint8_t)e->prot,flags,(int64_t)e->offset,0); break;
-        case 1: result=unmap_locked((uintptr_t)e->start,e->length); break;
-        case 2: result=protect_locked((uintptr_t)e->start,e->length,(uint8_t)e->prot,-1); break;
-        case 3: result=map_flexible_locked(&e->start,e->length,(uint8_t)e->prot,flags); break;
-        case 4: result=protect_locked((uintptr_t)e->start,e->length,(uint8_t)e->prot,e->type); break;
+        case 0: result=map_direct_locked(&where,e->length,(uint8_t)e->prot,flags,(int64_t)e->offset,0); break;
+        case 1: result=unmap_locked((uintptr_t)where,e->length); break;
+        case 2: result=protect_locked((uintptr_t)where,e->length,(uint8_t)e->prot,-1); break;
+        case 3: result=map_flexible_locked(&where,e->length,(uint8_t)e->prot,flags); break;
+        case 4: result=protect_locked((uintptr_t)where,e->length,(uint8_t)e->prot,e->type); break;
         default: result=INVALID;
         }
+        if (!result) { if (starts) starts[done]=where; else e->start=where; }
         if (result) break;
     }
     write_unlock();
+    if (starts) {
+        for (int i=0;i<done;++i) entries[i].start=starts[i];
+        free(starts);
+    }
     flush_hooks();
     if (processed) *processed=done;
     return result;
@@ -915,18 +1028,27 @@ void *runtime_image_map(size_t size, int prot) {
  * 1073741824 the lock-free UpdateImage path for clean, tracked images. */
 /* Bits 32 and up: the draw pipeline and related GPU thread work (gpu/shim/bbport_toggles.h). */
 uint64_t runtime_disabled_optimizations;
+/* A second number in the file: more toggles (gpu/shim/bbport_toggles.h, BbToggle::Disabled2). */
+uint64_t runtime_disabled_optimizations2;
 /* Speculative readers of guest memory (GPU draw-preparation workers) register a recovery
  * point: a fault on that thread jumps back to it instead of terminating (probe.c). */
 __thread sigjmp_buf *runtime_fault_recover;
 static void *toggle_watcher(void *path) {
-    for (unsigned long long last=ULLONG_MAX;;) {
+    for (unsigned long long last=ULLONG_MAX,last2=ULLONG_MAX;;) {
         FILE *f=fopen(path,"r");
-        unsigned long long value=0;
-        if (f) { if (fscanf(f,"%llu",&value)!=1) value=0; fclose(f); }
-        if (value!=last) {
+        unsigned long long value=0,value2=0;
+        if (f) {
+            const int n=fscanf(f,"%llu %llu",&value,&value2);
+            if (n<1) value=0;
+            if (n<2) value2=0;
+            fclose(f);
+        }
+        if (value!=last || value2!=last2) {
             __atomic_store_n(&runtime_disabled_optimizations,(uint64_t)value,__ATOMIC_RELEASE);
-            printf("Runtime: disabled optimizations mask=%llu\n",value);
+            __atomic_store_n(&runtime_disabled_optimizations2,(uint64_t)value2,__ATOMIC_RELEASE);
+            printf("Runtime: disabled optimizations mask=%llu %llu\n",value,value2);
             last=value;
+            last2=value2;
         }
 #ifdef _WIN32
         compat_sleep_ns(250000000);
@@ -955,6 +1077,23 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
         memcpy(backing_base+vmas[i].phys+(at-vmas[i].start),(const unsigned char *)data+(at-address),n);
+        at+=n;
+    }
+    read_unlock();
+    return ok;
+}
+/* Reads through the backing view (no guest or GPU page protection applies); 0 when part of the
+ * range has no backing. bbport (from BilalReloaded's Uncharted port, GPL v2): the readback guard
+ * compares guest bytes on threads that must not fault on a tracked page, and the buffer cache
+ * reads shadowed GPU data with shadow_mutex held (a fault there would take it again). */
+int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
+    read_lock();
+    int ok=1;
+    for (uintptr_t at=address, end=address+size; at<end && ok;) {
+        size_t i=vma_index(at);
+        if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
+        uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+        memcpy((unsigned char *)data+(at-address),backing_base+vmas[i].phys+(at-vmas[i].start),n);
         at+=n;
     }
     read_unlock();

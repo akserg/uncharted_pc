@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <mutex>
 #include <vector>
 
@@ -93,9 +94,20 @@ public:
     u32 ReadDataFromGds(u32 gsd_offset);
     bool InvalidateMemory(VAddr addr, u64 size, bool assume_locks = false);
     /// GPU thread, before a write the guest can observe (see Scheduler::WaitHostCopies).
-    void WaitHostCopies() {
-        DrainDrawPipe();
-        scheduler.WaitHostCopies();
+    /// `line`/`function`: the caller, for the statistics of where stage A waits.
+    void WaitHostCopies(u32 line = __builtin_LINE(), const char* function = __builtin_FUNCTION()) {
+        DrainDrawPipe(DrawPipe::ReasonRasterizer, line, function);
+        TimedHostWait(false, line, function);
+    }
+
+    /// bbport: a compute ring's own host copies (Scheduler::WaitHostCopiesUpTo); no drain: the
+    /// ring drained the draw pipe before each of its packets.
+    [[nodiscard]] u64 HostCopiesIssued() const {
+        return scheduler.HostCopiesIssued();
+    }
+    void WaitHostCopiesUpTo(u64 seq, u32 line = __builtin_LINE(),
+                            const char* function = __builtin_FUNCTION()) {
+        scheduler.WaitHostCopiesUpTo(seq, line, function);
     }
 
     /// bbport: GPU command thread: waits until the draw recording thread has recorded every
@@ -127,18 +139,34 @@ public:
     /// Stage A: guest memory the recording thread will write for work handed to it (storage
     /// buffers, DMA, WriteData, fences); constants overlapping it are bound there, not copied here.
     void NotePendingGpuWrite(VAddr address, u64 size);
+    /// bbport: set while PostDraw prepares a packet (its written resources are noted before the
+    /// packet is committed): such notes last until that packet has run, not the one before it.
+    bool notes_before_commit{false};
     /// bbport: small buffers (up to 64 bytes) a compute shader writes are read by the game's CPU
     /// code (the auto-exposure multiplier of Uncharted, among others). The dispatch notes them and
     /// the next end-of-pipe event copies them to guest memory (BB_READBACK_SMALL_BUFFERS=0: off).
     void NoteSmallWrittenBuffers(const Shader::Info& stage);
+    /// bbport (BB_COPY64_EOP_READBACK=1): the dwords a dispatch of the 64-dword copy shader
+    /// (6a6422a9) writes, when they total 64 KiB or less, are read back at the next end-of-pipe
+    /// event, and that event's label waits for them. True when the dispatch noted such a range
+    /// (it is then submitted at once).
+    bool NoteCopy64Readback(const Shader::Info& stage);
+    /// bbport (issue #764, AsyncChain): opens or continues the raycaster's chain for this
+    /// dispatch; true when it goes into the chain.
+    bool BeginAsyncChain(const Shader::Info& cs, VAddr extra, u64 extra_size);
     void ReadBackSmallWrittenBuffers();
     /// Before a guest-visible write: fences deferred earlier are written first.
-    void WaitDeferredSignals() {
-        scheduler.WaitDeferredSignals();
+    void WaitDeferredSignals(u32 line = __builtin_LINE(),
+                             const char* function = __builtin_FUNCTION()) {
+        TimedHostWait(true, line, function);
     }
+    /// bbport: Scheduler::WaitHostCopies (or WaitDeferredSignals), with the cycles waited per
+    /// call site in the BB_FRAME_STATS draw pipe line.
+    void TimedHostWait(bool deferred_signals, u32 line, const char* function);
     /// Runs `signal` after the guest memory copies issued so far, without waiting here.
-    void SignalAfterHostCopies(std::function<void()> signal, u64 landing_seq = 0) {
-        scheduler.SignalAfterHostCopies(std::move(signal), landing_seq);
+    void SignalAfterHostCopies(std::function<void()> signal, u64 landing_seq = 0,
+                               bool off_recorder = false) {
+        scheduler.SignalAfterHostCopies(std::move(signal), landing_seq, off_recorder);
     }
     /// The GPU command thread or the draw recording thread (fault handling runs inline there).
     bool IsGpuSideThread() const;
@@ -162,6 +190,9 @@ public:
 
     u64 Flush();
     void Finish();
+    /// bbport: BB_EARLY_SUBMIT=1: the frame's work goes to the GPU in parts while it is
+    /// recorded, so the GPU starts drawing before the frame is complete.
+    void MaybeSubmitEarly();
     void OnSubmit();
 
     PipelineCache& GetPipelineCache() {
@@ -212,6 +243,7 @@ private:
         RenderState state;
         u32 scene_size = 0;
         std::array<float, 2> target_scale{};
+        u64 meta_clears = 0; ///< TextureCache::MetaClears when stored
     } begin_memo;
     u64 begin_memo_hits = 0, begin_memo_misses = 0;
     void Resolve();
@@ -281,6 +313,11 @@ private:
         const void* backing = nullptr;
         VideoCore::SubresourceRange range;
         bool proxy = false; ///< sampled from the scene proxy (view: SampleProxy on each use)
+        /// bbport: the image has exactly the T#'s address, size, extent and format (no view into
+        /// another image, no depth redirect): the same T# finds it again while it is registered
+        /// (as TextureCache::FindImage's exact matches). `uid` tells it from a reused slot.
+        bool exact = false;
+        u64 uid = 0;
     };
     struct TextureSet {
         u64 key = 0;
@@ -294,6 +331,7 @@ private:
     };
     std::array<TextureSet, 32768> texture_sets{};
     u64 texture_set_hits = 0, texture_set_misses = 0;
+    u64 texture_set_revalidated = 0; ///< bbport: generation changed, all images exact and still there
     std::array<u64, 4> texture_set_why{}; ///< misses: other key, generation, image check, new
     /// Returns true when the stage's images were bound from the memo.
     bool BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
@@ -342,6 +380,7 @@ private:
     VideoCore::TextureCache texture_cache;
     std::mutex small_written_mutex;
     std::vector<std::pair<VAddr, u32>> small_written_buffers;
+    std::vector<std::pair<VAddr, u32>> copy64_readbacks; ///< NoteCopy64Readback; small_written_mutex
     AmdGpu::Liverpool* liverpool;
     Core::MemoryManager* memory;
     boost::icl::interval_set<VAddr> mapped_ranges;
@@ -581,6 +620,8 @@ private:
     /// Submissions (prepared draws) kept alive until stage B reaches the position.
     std::deque<std::pair<u64, std::shared_ptr<const void>>> pipe_keepalive;
     std::unique_ptr<DrawPipe> draw_pipe;
+    u32 draws_since_submit = 0;
+    std::chrono::steady_clock::time_point last_submit{};
 };
 
 } // namespace Vulkan

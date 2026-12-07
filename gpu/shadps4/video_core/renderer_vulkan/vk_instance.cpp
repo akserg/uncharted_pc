@@ -15,6 +15,7 @@
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_xess.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_low_latency.h"
 #include "video_core/renderer_vulkan/vk_vram.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
@@ -428,7 +429,16 @@ bool Instance::CreateDevice() {
     const bool calibrated_timestamps =
         TRACY_GPU_ENABLED ? add_extension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) : false;
     // bbport: what the GPU touched when the device is lost (reported by vk_semaphore.cpp).
-    g_device_fault_ext = add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    // GeForce GTX 10-series cards (Pascal) crash at start with it (BilalReloaded's port 0.8.1, #211/#285: a GTX 1070
+    // starts without it), so NVIDIA cards older than Turing (device IDs below 0x1e00) leave it off.
+    // BB_DEVICE_FAULT=1: on anyway, 0: off everywhere.
+    const char* fault_env = std::getenv("BB_DEVICE_FAULT");
+    const bool fault_safe = !(properties.vendorID == 0x10de && properties.deviceID < 0x1e00);
+    if ((fault_env && fault_env[0] == '1') || (fault_safe && !(fault_env && fault_env[0] == '0'))) {
+        g_device_fault_ext = add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    } else if (!fault_safe) {
+        std::printf("GPU device fault reports: off on NVIDIA cards older than Turing (BB_DEVICE_FAULT=1: on)\n");
+    }
     if (const char* env = std::getenv("BB_GPU_CHECKPOINTS"); env && env[0] == '1') {
         g_gpu_checkpoints = add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
 #ifdef __APPLE__
@@ -467,7 +477,7 @@ bool Instance::CreateDevice() {
     // bbport: a side queue (BufferCache reads GPU data back there, past the work queued for
     // graphics): a transfer-only family, a copy engine that runs beside graphics work; else a
     // second queue of the graphics family.
-    static constexpr std::array queue_priorities = {1.0f, 1.0f};
+    static constexpr std::array queue_priorities = {1.0f, 1.0f, 1.0f};
     side_queue_family_index = queue_family_index;
     for (u32 i = 0; i < family_properties.size(); ++i) {
         const auto flags =
@@ -514,8 +524,16 @@ bool Instance::CreateDevice() {
     }
 #endif
     const bool side_family = side_queue_family_index != queue_family_index;
-    const u32 graphics_queues =
-        side_family ? 1u : std::min<u32>(2u, family_properties[queue_family_index].queueCount);
+    // bbport (issue #764): one more graphics-family queue for the compute chains the scheduler
+    // submits beside the frame (Scheduler::BeginChainDispatch), where the family has one to spare.
+    // BB_ASYNC_CHAIN=0: none.
+    const char* chain_env = std::getenv("BB_ASYNC_CHAIN");
+    const u32 chain_queues = chain_env && chain_env[0] == '0' ? 0u : 1u;
+    const u32 graphics_queues = std::min<u32>((side_family ? 1u : 2u) + chain_queues,
+                                              family_properties[queue_family_index].queueCount);
+    chain_queue_index = chain_queues && graphics_queues == (side_family ? 2u : 3u)
+                            ? graphics_queues - 1
+                            : 0u;
     const std::array queue_infos = {
         vk::DeviceQueueCreateInfo{
             .queueFamilyIndex = queue_family_index,
@@ -554,6 +572,17 @@ bool Instance::CreateDevice() {
                 enabled_extensions.size() < enabled_extensions.capacity()) {
                 enabled_extensions.push_back(name);
             }
+        }
+    }
+    // bbport: low latency mode (NVIDIA Reflex / AMD Anti-Lag 2, BB_LOW_LATENCY).
+    std::vector<const char*> latency_extensions;
+    void* latency_features =
+        LowLatency::PrepareDevice(physical_device, available_extensions, latency_extensions);
+    for (const char* name : latency_extensions) {
+        if (std::none_of(enabled_extensions.begin(), enabled_extensions.end(),
+                         [&](const char* e) { return std::string_view{e} == name; }) &&
+            enabled_extensions.size() < enabled_extensions.capacity()) {
+            enabled_extensions.push_back(name);
         }
     }
     vk::StructureChain device_chain = {
@@ -779,6 +808,14 @@ bool Instance::CreateDevice() {
         device_chain.unlink<vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>();
     }
 
+    if (latency_features) {
+        auto* tail = reinterpret_cast<VkBaseOutStructure*>(
+            &device_chain.get<vk::PhysicalDeviceFeatures2>());
+        while (tail->pNext) {
+            tail = tail->pNext;
+        }
+        tail->pNext = static_cast<VkBaseOutStructure*>(latency_features);
+    }
     // bbport: XeSS enables its features in the chain (and may append structures to its end).
     if (Xess* xess = Xess::Get()) {
         xess->PatchDeviceFeatures(*instance, physical_device,
@@ -792,6 +829,7 @@ bool Instance::CreateDevice() {
     device = std::move(dev);
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
+    LowLatency::OnDevice(*device);
     if (Dlss* dlss = Dlss::Get()) {
         dlss->Initialize(*instance, physical_device, *device);
     }
@@ -806,6 +844,11 @@ bool Instance::CreateDevice() {
         side_queue = device->getQueue(side_queue_family_index, 0);
     } else if (physical_device.getQueueFamilyProperties()[queue_family_index].queueCount > 1) {
         side_queue = device->getQueue(queue_family_index, 1);
+    }
+    if (chain_queue_index) {
+        chain_queue = device->getQueue(queue_family_index, chain_queue_index);
+        std::printf("Async chain: graphics-family queue %u for the compute chains\n",
+                    chain_queue_index);
     }
 
     if (calibrated_timestamps) {
@@ -1092,7 +1135,8 @@ void Instance::ReportMemory(const char* why) const {
         vma_block_count += vma[heap].statistics.blockCount;
     }
     std::printf("VRAM%s%s: allocs %llu+%llu (limit %u); process %llu MiB, driver budget %llu of %llu MiB; VMA blocks %llu MiB, "
-                "allocations %llu MiB; images %llu (%llu MiB), arenas %llu (%llu MiB, %llu MiB in system memory), buffers "
+                "allocations %llu MiB; images %llu (%llu MiB), arenas %llu (%llu MiB, %llu MiB in system memory, "
+                "%llu MiB bound, %llu MiB given back so far), buffers "
                 "%llu MiB; allocation failures %llu, recovered %llu, host fallbacks %llu\n",
                 why[0] ? " " : "", why, (unsigned long long)vma_block_count,
                 (unsigned long long)Vram::arena_count.load(),
@@ -1104,6 +1148,8 @@ void Instance::ReportMemory(const char* why) const {
                 (unsigned long long)Vram::arena_count.load(),
                 (unsigned long long)(Vram::arena_bytes.load() >> 20),
                 (unsigned long long)(Vram::arena_host_bytes.load() >> 20),
+                (unsigned long long)(Vram::arena_bound_bytes.load() >> 20),
+                (unsigned long long)(Vram::arena_released_bytes.load() >> 20),
                 (unsigned long long)(Vram::buffer_bytes.load() >> 20),
                 (unsigned long long)Vram::failed_allocs.load(),
                 (unsigned long long)Vram::recovered_allocs.load(),

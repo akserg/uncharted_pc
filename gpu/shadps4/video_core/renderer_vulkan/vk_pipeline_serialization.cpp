@@ -26,20 +26,35 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
+// bbport: motion shaders hold address stand-ins (10); scalar instructions split EXEC scopes (11);
+// WorkgroupSplit (12); 14 = ReadConst windows of ReadConstWindowDwords() (its value is part of the version, so a
+// different BB_READCONST_WINDOW_DWORDS rebuilds the cache), SharedMemoryBarrierPass for
+// workgroups larger than a wave (WaveLdsBarriers: bit 7, so BB_WAVE_LDS_BARRIERS=0 rebuilds too)
+// and SharedMemoryRangePass (LdsOutOfRange: bit 6, BB_LDS_RANGE=0). Umar-Qayyum-dev's builds used
+// 10-13 for these changes on an older base: 14 keeps their caches apart. 15: bounded V_MOVREL
+// windows (MovRelWindow, U2 tiled lighting).
 #ifdef __APPLE__
-static constexpr u32 ShaderBinaryVersion = 13u; // bbport macOS: LDS without aliased views (shared_single_u32)
+// bbport macOS: LDS without aliased views (shared_single_u32), bit 5.
+static constexpr u32 PlatformShaderBits = 1u << 5;
 #else
-static constexpr u32 ShaderBinaryVersion = 12u;
+static constexpr u32 PlatformShaderBits = 0u;
 #endif
-// // bbport: motion shaders hold address stand-ins (10); scalar instructions split EXEC scopes (11); WorkgroupSplit (12)
+static u32 ShaderBinaryVersion() {
+    return 15u | PlatformShaderBits | (u32(Shader::LdsOutOfRange()) << 6) | (u32(Shader::WaveLdsBarriers()) << 7) |
+           (Shader::ReadConstWindowDwords() << 8);
+}
 static constexpr u32 ShaderMetaVersion = 8u; // bbport: InfoPersistent::cs_split_eligible
 static constexpr u32 PipelineKeyVersion = 6u; // bbport: Info layout (cs_split_eligible)
 /// bbport (BilalReloaded): the cache name of a shader's SPIR-V. Shaders that gained multi-wave
 /// LDS barriers get a new name, so their binaries cached before the fix are not found and only
 /// those shaders recompile.
+/// Shaders with a clamped loop bound (BB_EFFECT_LOOP_CLAMP) get their own names too.
 static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx) {
-    return fmt::format("{:#018x}_{}{}", pgm_hash, perm_idx,
-                       Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "");
+    const char* clamp = !Shader::Optimization::EffectLoopClamp(pgm_hash) ? ""
+                        : pgm_hash == 0x689d1af9                       ? "_lc2"
+                                                                       : "_lc1";
+    return fmt::format("{:#018x}_{}{}{}", pgm_hash, perm_idx,
+                       Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "", clamp);
 }
 } // namespace Serialization
 
@@ -95,7 +110,7 @@ void RegisterShaderMeta(const Shader::Info& info,
     Serialization::Writer meta{ar};
 
     meta.Write(Serialization::ShaderMetaVersion);
-    meta.Write(Serialization::ShaderBinaryVersion);
+    meta.Write(Serialization::ShaderBinaryVersion());
 
     meta.Write(perm_hash);
     meta.Write(perm_idx);
@@ -130,7 +145,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     u32 binary_version{};
     meta.Read(binary_version);
-    if (binary_version != Serialization::ShaderBinaryVersion) {
+    if (binary_version != Serialization::ShaderBinaryVersion()) {
         return false;
     }
 
