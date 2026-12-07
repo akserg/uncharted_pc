@@ -4,7 +4,7 @@
 # ---- run.py's per-game settings, chosen for each executable (also after a switch) ----
 # The reasons for each are in run.py's main loop. A variable the caller set, even to an empty value, is
 # never changed. tools/macos/bench.sh sources this file for these two definitions.
-GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER BB_SKIP_SHADERS"
+GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER BB_COPY64_EOP_READBACK BB_READBACK_SMALL_GATE BB_SKIP_SHADERS"
 CALLER_VARS=" "
 for var in $GAME_VARS; do
     # BB_RUN_SH_SET lists what game_defaults exported: the in-game restart runs run.sh again with the game's
@@ -15,7 +15,7 @@ done
 
 # game_defaults <executable name>: exports the settings of that executable and sets GAME_LINE.
 game_defaults() {
-    local key merge="" skip="" tiny=0 small=0 sync=0 defer=0 var value overrides="" exported="" note=""
+    local key merge="" skip="" tiny=0 small=0 sync=0 defer=0 copyeop="" var value overrides="" exported="" note=""
     case "$1" in
         eboot.bin)             key=u1; sync=2; defer=1
                                # macOS differs from run.py: the owner played U1 to "Showdown" without the copy
@@ -33,7 +33,7 @@ game_defaults() {
                                if [ "${BB_U2_FAST-}" = 1 ]; then
                                    merge=""; small=0; sync=0; defer=0; note=" (BB_U2_FAST)"
                                fi ;;
-        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1
+        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1; copyeop=1
                                # macOS differs from run.py: with GPU merge on, Drake's jacket bursts into
                                # screen-filling triangles. Without it the jacket's lower part is still drawn
                                # wrong (docs/macos/M7-u2-u3.md, round 4).
@@ -59,6 +59,8 @@ game_defaults() {
             BB_READBACK_SMALL_BUFFERS) value="$small" ;;
             BB_SCALAR_COPY64_SYNC)     value="$sync" ;;
             BB_SCALAR_COPY64_DEFER)    value="$defer" ;;
+            BB_COPY64_EOP_READBACK)    value="$copyeop" ;;
+            BB_READBACK_SMALL_GATE)    value="" ;;   # as run.py: only a caller's value
             BB_SKIP_SHADERS)           value="$skip" ;;
         esac
         case "$CALLER_VARS" in
@@ -70,6 +72,8 @@ game_defaults() {
     GAME_LINE="Game $key: GPU_MERGE=${BB_GPU_MERGE-unset} TINY_READBACK=${BB_TINY_READBACK-unset}"
     GAME_LINE="$GAME_LINE READBACK_SMALL_BUFFERS=${BB_READBACK_SMALL_BUFFERS-unset}"
     GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}$note"
+    GAME_LINE="$GAME_LINE COPY64_EOP_READBACK=${BB_COPY64_EOP_READBACK-unset}"
+    GAME_LINE="$GAME_LINE READBACK_SMALL_GATE=${BB_READBACK_SMALL_GATE-unset} JITTER_PS=${BB_JITTER_PS-unset}"
     if [ -n "$skip" ]; then
         case "$CALLER_VARS" in
             *" BB_SKIP_SHADERS "*) ;;
@@ -107,20 +111,22 @@ OUT="$OUT_ROOT/${EXE%.*}"
 PROBE="$PORT/out/bb-probe"
 [ -n "$PACKAGED" ] && PROBE="$PORT/bin/bb-probe"
 
-if [ -n "$PACKAGED" ]; then
-    if [ ! -f "$GAME/eboot.bin" ]; then
-        echo "ERROR: no eboot.bin in BB_GAME_DIR=$GAME" >&2
+# As run.py: the executable itself must be there. In a collection folder eboot.bin is Uncharted 1, so a
+# missing big2/big3 is an incomplete dump: eboot.bin is never started in its place. Called for each
+# executable (prepare_all, also after a switch).
+require_exe() {
+    if [ ! -f "$GAME/$EXE" ]; then
+        echo "ERROR: No $EXE in $GAME: the game dump is incomplete (extract the game again) or the wrong folder is chosen for this game." >&2
         exit 1
     fi
+}
+require_exe
+if [ -n "$PACKAGED" ]; then
     # Without Apple's Command Line Tools, /usr/bin/python3 is only a stub.
     if ! python3 -c '' >/dev/null 2>&1; then
         echo "ERROR: python3 does not work. Install Apple's Command Line Tools: xcode-select --install" >&2
         exit 1
     fi
-fi
-if [ ! -f "$GAME/eboot.bin" ]; then
-    echo "ERRO: não achei eboot.bin em $GAME" >&2
-    exit 1
 fi
 if [ ! -x "$PROBE" ]; then
     echo "ERRO: bb-probe não encontrado em $PROBE" >&2
@@ -188,13 +194,14 @@ export BB_VBLANK_HZ="${BB_VBLANK_HZ:-60}"
 export BB_VELOCITY_PS="${BB_VELOCITY_PS:-f4b18264}"
 export BB_UPSCALE_BEFORE_CS="${BB_UPSCALE_BEFORE_CS:-aec539f0}"
 export BB_HUDLESS_PS="${BB_HUDLESS_PS:-484cdbf5}"
-export BB_JITTER_PS="${BB_JITTER_PS-f614041e}"
+export BB_JITTER_PS="${BB_JITTER_PS-f614041e,b2a42acf,1a08df2d}"
 export BB_LOADEXEC_FILE="$OUT_ROOT/loadexec.txt"
 # After a switch: the arguments the game gave the next executable (one per line, the guest path first).
 GUEST_ARGV="$OUT_ROOT/guest-argv.txt"
 GUEST_ARGS=()
 
 prepare_all() {
+    require_exe
     echo "Preparando $EXE ..."
     python3 "$PORT/scripts/prepare.py" "$GAME" --out "$OUT" --exe "$EXE"
     python3 "$PORT/scripts/link_modules.py" "$GAME" --out "$OUT" --exe "$EXE"
