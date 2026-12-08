@@ -105,8 +105,16 @@ case "$EXE_NAME" in
     *)  EXE="$EXE_NAME" ;;
 esac
 
-USER_DIR="${BB_USER_DIR:-$PORT/user}"
-OUT_ROOT="$PORT/out"
+# Where run.sh writes: next to itself, except inside "Uncharted Collection.app" (packaging/macos), where nothing
+# may be written (the app can be read-only, and a changed file breaks its signature).
+DATA_DIR="$PORT"
+case "$PORT" in
+    *.app/Contents/Resources/*)
+        DATA_DIR="${BB_APP_DATA_DIR:-$HOME/Library/Application Support/Uncharted Collection}"
+        export PYTHONDONTWRITEBYTECODE=1 ;;
+esac
+USER_DIR="${BB_USER_DIR:-$DATA_DIR/user}"
+OUT_ROOT="${BB_OUT_DIR:-$DATA_DIR/out}"
 OUT="$OUT_ROOT/${EXE%.*}"
 PROBE="$PORT/out/bb-probe"
 [ -n "$PACKAGED" ] && PROBE="$PORT/bin/bb-probe"
@@ -187,8 +195,8 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
-export BB_CONFIG="${BB_CONFIG:-$PORT/bbport.ini}"
-export BB_INPUT_CONFIG="${BB_INPUT_CONFIG:-$PORT/input.ini}"
+export BB_CONFIG="${BB_CONFIG:-$DATA_DIR/bbport.ini}"
+export BB_INPUT_CONFIG="${BB_INPUT_CONFIG:-$DATA_DIR/input.ini}"
 export BB_GPU_USER_DIR="$USER_DIR"
 export BB_VBLANK_HZ="${BB_VBLANK_HZ:-60}"
 export BB_VELOCITY_PS="${BB_VELOCITY_PS:-f4b18264}"

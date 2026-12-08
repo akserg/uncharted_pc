@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Builds dist/uncharted-macos/ and dist/uncharted-macos-<git describe>.zip from the existing build
-# (run build.sh first; this script builds nothing). The package needs no Vulkan SDK, no $BB_DEPS and
-# no Homebrew on the machine that runs it.
+# Builds dist/uncharted-macos/, dist/Uncharted Collection.app and dist/uncharted-macos-<git describe>.zip
+# (the app and README-macOS.txt) from the existing build (run build.sh first; this script builds only the app's
+# launcher). The package needs no Vulkan SDK, no $BB_DEPS and no Homebrew on the machine that runs it.
+# The app icon needs Pillow: if python3 has none, it is installed from PyPI into out/icon-venv.
 #
-# Layout:
+# The app:
+#   Contents/Info.plist
+#   Contents/MacOS/uncharted-launcher     launcher.m (arm64 + x86_64)
+#   Contents/Resources/AppIcon.icns       drawn by packaging/windows/make_uncharted_icon.py
+#   Contents/Resources/uncharted-macos/   the folder package below, without the README
+# The app writes to ~/Library/Application Support/Uncharted Collection, never into itself.
+#
+# Layout of the folder package:
 #   run.sh               the repository's run.sh; it sees bin/MoltenVK_icd.json and uses bin/
 #   README-macOS.txt
 #   bin/                 bb-probe, libbbgpu.dylib, every other non-system dylib (flat, found through
 #                        @loader_path), libMoltenVK.dylib, the Vulkan loader, MoltenVK_icd.json
 #   scripts/             the game preparation scripts run.sh calls (system python3)
 #   licenses/
-# At run time run.sh adds out/ (prepared game files), user/ (saves, log) and the .ini files.
+# Run as a folder, run.sh adds out/ (prepared game files), user/ (saves, log) and the .ini files.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 root=$PWD
@@ -181,32 +189,102 @@ apache 'MoltenVK (https://github.com/KhronosGroup/MoltenVK)' \
 apache 'Vulkan-Loader (https://github.com/KhronosGroup/Vulkan-Loader)' \
     'Copyright (c) 2014-2026 The Khronos Group Inc., Valve Corporation, LunarG Inc.' Vulkan-Loader-LICENSE.txt
 
+# ---- app --------------------------------------------------------------------------------------
+
+app=$stage/release/'Uncharted Collection.app'
+contents=$app/Contents
+mkdir -p "$contents/MacOS" "$contents/Resources/uncharted-macos"
+payload=$contents/Resources/uncharted-macos
+for item in run.sh bin scripts licenses; do cp -R "$dest/$item" "$payload/$item"; done
+cp "$dest/README-macOS.txt" "$stage/release/"
+
+# Min 12.0, not 15.4, so that the launcher's own version message can show where macOS lets it start.
+launcher=$contents/MacOS/uncharted-launcher
+clang -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -O2 -Wall -Wextra -Werror \
+    -framework Cocoa packaging/macos/launcher.m -o "$launcher"
+strip -S -x "$launcher"
+
+# Icon: the 1024 px drawing of the Windows launcher's script (original artwork).
+icon_python=python3
+if ! python3 -c 'import PIL' 2>/dev/null; then
+    icon_python=out/icon-venv/bin/python3
+    if ! "$icon_python" -c 'import PIL' 2>/dev/null; then
+        python3 -m venv out/icon-venv
+        out/icon-venv/bin/pip install --quiet --disable-pip-version-check pillow
+    fi
+fi
+iconset=$stage/AppIcon.iconset
+mkdir -p "$iconset"
+PYTHONDONTWRITEBYTECODE=1 "$icon_python" - packaging/windows/make_uncharted_icon.py "$stage" <<'PY'
+import runpy, sys
+script, stage = sys.argv[1], sys.argv[2]
+sys.argv = [script, stage + '/icon.ico', stage + '/icon-128.png']
+runpy.run_path(script)['big'].save(stage + '/icon-1024.png')
+PY
+for size in 16 32 128 256 512; do
+    sips -z $size $size "$stage/icon-1024.png" --out "$iconset/icon_${size}x$size.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$stage/icon-1024.png" --out "$iconset/icon_${size}x$size@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
+
+# No LSEnvironment (run.sh exports ROSETTA_ADVERTISE_AVX itself) and no LSArchitecturePriority (the launcher
+# runs natively; bb-probe is x86_64 only, so macOS starts it under Rosetta by itself).
+cat > "$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>uncharted-launcher</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIdentifier</key><string>io.github.akserg.uncharted-macos</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>Uncharted Collection</string>
+    <key>CFBundleDisplayName</key><string>Uncharted Collection</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$(git rev-list --count HEAD)</string>
+    <key>LSMinimumSystemVersion</key><string>15.4</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$contents/Info.plist"
+
+# Ad hoc, inside out: the libraries and bb-probe were signed above, signing the app seals them. No hardened
+# runtime and so no entitlements: neither means anything without a Developer ID and notarization.
+codesign --force --sign - "$app" 2> >(grep -v 'replacing existing signature' >&2)
+codesign --verify --deep --strict "$app" || die 'the app signature does not verify'
+for arch in arm64 x86_64; do lipo "$launcher" -verify_arch $arch || die "the launcher lacks $arch"; done
+
 # ---- leak check -------------------------------------------------------------------------------
 
 # Nothing in the package may name the build machine: no /Users/ path, home folder or user name.
-# Two exact strings are allowed because they do not come from this machine's build: the public source address in
-# README-macOS.txt, and the folder LunarG compiled into their Vulkan loader.
+# Three exact strings are allowed because they do not come from this machine's build: the public source address in
+# README-macOS.txt, the app's bundle identifier, and the folder LunarG compiled into their Vulkan loader.
 user=$(id -un)
 leaks=0
 while IFS= read -r file; do
-    allow=(-e 's|https://github.com/akserg/uncharted_pc|<source>|g')
-    [[ $file == "$dest/bin/libvulkan.1.dylib" ]] && allow+=(-e 's|/Users/lunarg/|<lunarg>/|g')
-    found=$({ printf '%s\n' "${file#"$dest"/}"; if [[ -L $file ]]; then readlink "$file"; else cat "$file"; fi; } |
+    allow=(-e 's|https://github.com/akserg/uncharted_pc|<source>|g' -e 's|io\.github\.akserg\.uncharted-macos|<bundle id>|g')
+    [[ $file == */bin/libvulkan.1.dylib ]] && allow+=(-e 's|/Users/lunarg/|<lunarg>/|g')
+    found=$({ printf '%s\n' "${file#"$stage"/}"; if [[ -L $file ]]; then readlink "$file"; else cat "$file"; fi; } |
         LC_ALL=C tr -c '[:print:]\n' '\n' | LC_ALL=C sed "${allow[@]}" |
         { LC_ALL=C grep -F -e /Users/ -e "$HOME" -e "$user" || true; })
     [[ -z $found ]] && continue
-    echo "LEAK: ${file#"$dest"/}: $(wc -l <<< "$found" | tr -d ' ') match(es)" >&2
+    echo "LEAK: ${file#"$stage"/}: $(wc -l <<< "$found" | tr -d ' ') match(es)" >&2
     head -20 <<< "$found" | cut -c1-200 | sed 's/^/    /' >&2
     leaks=1
-done < <(find "$dest" -type f -o -type l)
+done < <(find "$dest" "$stage/release" -type f -o -type l)
 [[ $leaks == 0 ]] || die 'the package names the build machine (see above)'
 echo "Leak check: no build-machine path or user name in the package"
 
-# ---- zip, then dist/uncharted-macos -----------------------------------------------------------
+# ---- zip, then dist/uncharted-macos and the app -----------------------------------------------
 
 zip=dist/uncharted-macos-$version.zip
 rm -f -- "$zip"
-ditto -c -k --norsrc --noextattr --keepParent "$dest" "$zip"
+ditto -c -k --norsrc --noextattr "$stage/release" "$zip"
 
 # Refresh only what the package owns: a played copy keeps user/, out/ and the .ini files.
 play=dist/uncharted-macos
@@ -215,8 +293,11 @@ for item in run.sh README-macOS.txt bin scripts licenses; do
     rm -rf -- "${play:?}/$item"
     cp -R "$dest/$item" "$play/$item"
 done
+rm -rf -- 'dist/Uncharted Collection.app'
+ditto "$app" 'dist/Uncharted Collection.app'
 rm -rf -- "$stage"
 
 echo "Package: $root/$play"
+echo "App: $root/dist/Uncharted Collection.app"
 du -sh "$play/bin" "$play/scripts" "$play/licenses"
 echo "Zip: $root/$zip ($(du -h "$zip" | cut -f1 | tr -d ' '))"

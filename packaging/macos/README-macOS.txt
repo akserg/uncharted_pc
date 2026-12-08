@@ -6,12 +6,10 @@ No game files are included.
 REQUIREMENTS
   - Apple Silicon Mac (M1 or newer), macOS 15.4 or newer
   - 24 GB of memory or more
-  - Rosetta 2:
-        softwareupdate --install-rosetta --agree-to-license
-  - Apple's Command Line Tools, for python3 (used to prepare the game):
-        xcode-select --install
+  - Rosetta 2 and Apple's Command Line Tools (the app says if one is missing and
+    how to install it)
   - Your own decrypted dump of the game, made from your own console and copy.
-    The folder you point at must look like this (title ID varies):
+    The game folder must look like this (title ID varies):
 
         CUSA02344/
           eboot.bin                  Uncharted 1 and the collection menu
@@ -27,17 +25,39 @@ REQUIREMENTS
     to play may be left out (its .elf and data folder), but not eboot.bin.
 
 INSTALL AND RUN
-  1. Unpack the zip.
-  2. In Terminal, remove the quarantine flag macOS puts on downloads (the
-     programs are not signed by a registered developer):
-        xattr -dr com.apple.quarantine /path/to/uncharted-macos
-  3. Run:
-        cd /path/to/uncharted-macos
-        BB_GAME_DIR=/path/to/CUSA02344 BB_EXE=u1 ./run.sh
-     BB_EXE is u1, u2 or u3 (default u1).
+  1. Unzip, and drag "Uncharted Collection" to your Applications folder.
+  2. Open it. The first time, macOS blocks it, because the app is not signed by
+     a registered Apple developer:
+       a. Close the message with "Done" (not "Move to Trash").
+       b. Open System Settings > Privacy & Security, scroll down to
+          "Uncharted Collection was blocked" and click "Open Anyway".
+       c. Open the app again and confirm with "Open Anyway".
+     This is needed once. (Right-click > Open no longer skips it since macOS 15.)
+     If you use Terminal, this does the same:
+        xattr -dr com.apple.quarantine "/Applications/Uncharted Collection.app"
+  3. Choose your game folder, the one with eboot.bin. The app remembers it.
+     To choose another one, hold Option while opening the app.
 
-  The first start prepares the game and compiles shaders, so it is slow; the
-  START screen takes over a minute. Stop with Ctrl+C or by closing the window.
+  The first start prepares the game and compiles shaders, so it is slow: the
+  window can take a few minutes to appear, and the START screen over a minute
+  more. Quit by closing the game window.
+
+SAVES, SETTINGS, LOG
+  Everything is kept in your Library folder, not in the app:
+        ~/Library/Application Support/Uncharted Collection/
+  (In Finder: Go > Go to Folder, and paste that line.)
+  Saves are in user/savedata there, and everything the game prints is in
+  user/last_run.log (each start overwrites it). To update, replace the app; your
+  saves stay. If you played an earlier folder version, copy its user folder
+  there before the first start.
+
+FOR TERMINAL USERS
+  The app contains the same run.sh as earlier packages, which takes the BB_
+  variables:
+        cd "/Applications/Uncharted Collection.app/Contents/Resources/uncharted-macos"
+        BB_GAME_DIR=/path/to/CUSA02344 BB_EXE=u1 ./run.sh
+  BB_EXE is u1, u2 or u3 (default u1). It uses the same folder in Library as the
+  app. Stop with Ctrl+C. Remove the quarantine flag first (see above).
 
 CONTROLS
                          Keyboard + mouse        Controller
@@ -61,20 +81,16 @@ KNOWN LIMITS
   - Only Uncharted 1 has been played far. Uncharted 2 has not been tested
     through, and Uncharted 3 is not playable to the end.
   - Uncharted 2 is slow: about 16 fps on an M4 Max in the train level.
-    BB_U2_FAST=1 gives about 29 fps there, but guns are drawn black and crashes
-    after checkpoints and in cutscenes can come back.
+    Started from Terminal, BB_U2_FAST=1 gives about 29 fps there, but guns are
+    drawn black and crashes after checkpoints and in cutscenes can come back.
   - Uncharted 3: cloth (jackets, awnings, young Nate's satchel) is static, and
     some meshes flash.
   - Uncharted 3 can crash occasionally, seen after 12 minutes or more of play.
   - Short hitches in all games. No FSR 4, DLSS or XeSS.
 
-LOG, SAVES, SETTINGS
-  Everything the game prints is in user/last_run.log, next to run.sh (each start
-  overwrites it). Saves are in user/savedata. To update, copy the user folder
-  into the new version's folder.
-
 SOURCE CODE AND LICENSES
   https://github.com/akserg/uncharted_pc (branch macos). License texts of the
-  port and of the bundled libraries are in licenses/. FFmpeg is version 6.1.1
+  port and of the bundled libraries are in the app, in
+  Contents/Resources/uncharted-macos/licenses/. FFmpeg is version 6.1.1
   (https://ffmpeg.org), built as shared libraries by
   scripts/macos/build-deps.sh in the source repository.
