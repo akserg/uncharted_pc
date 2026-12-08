@@ -261,19 +261,47 @@ bash packaging/macos/package.sh
 ```
 
 It needs `VULKAN_SDK` and `BB_DEPS` (same defaults as `build.sh`; the library licenses are read from
-`$BB_DEPS/src`) and writes `dist/uncharted-macos/` and `dist/uncharted-macos-<version>.zip`. The folder holds
-`run.sh`, `bin/` (the program, its libraries, MoltenVK and the Vulkan loader), `scripts/`, `licenses/` and
-`README-macOS.txt`, which has the instructions for players. No game files are included. Rebuilding refreshes the
-folder and keeps its `user/`, `out/` and `.ini` files.
+`$BB_DEPS/src`). It writes:
 
-The player needs Rosetta 2 and Apple's Command Line Tools (`python3`), removes the quarantine flag
-(`xattr -dr com.apple.quarantine <folder>`) and runs `BB_GAME_DIR=/path/to/CUSA02344 ./run.sh`.
+- `dist/uncharted-macos-<version>.zip`, the release: `Uncharted Collection.app` and `README-macOS.txt` (the
+  instructions for players). No game files are included.
+- `dist/Uncharted Collection.app`, the same app.
+- `dist/uncharted-macos/`, the folder package: `run.sh`, `bin/` (the program, its libraries, MoltenVK and the Vulkan
+  loader), `scripts/`, `licenses/`. Rebuilding refreshes it and keeps its `user/`, `out/` and `.ini` files.
+
+The app icon needs Pillow: if `python3` has none, the script installs it from PyPI into `out/icon-venv`.
 
 The script fails, and prints the matches, if any file in the package contains `/Users/`, your home folder or your user
-name. It allows two strings that do not come from your build: the source address in `README-macOS.txt` and the folder
-LunarG compiled into their Vulkan loader. The version in the zip name ends in `-dirty` when tracked files differ from
+name. It allows three strings that do not come from your build: the source address in `README-macOS.txt`, the app's
+bundle identifier and the folder LunarG compiled into their Vulkan loader. The version in the zip name ends in `-dirty` when tracked files differ from
 the commit (submodules are ignored).
 
 It has not been tried on a second Mac yet.
+
+## 11. App
+
+`Uncharted Collection.app` is for players who do not use Terminal. On first open it asks for the game folder (the one
+with `eboot.bin`) and remembers it; hold **Option** while opening to choose again. It starts the collection at
+Uncharted 1, and the in-game menu switches games. Before starting it checks the macOS version, the processor, Rosetta 2
+and `python3`, and says what to do if one is missing. If the game ends with an error, it offers to show the log. Only
+one copy runs at a time. In the Dock the running game appears as `bb-probe`.
+
+**First open of a download.** The app is signed ad hoc, not notarized, so macOS blocks it once: close the message
+with "Done", then System Settings > Privacy & Security > "Open Anyway". Or remove the flag:
+`xattr -dr com.apple.quarantine "/Applications/Uncharted Collection.app"`.
+
+**Data.** Nothing is written inside the app. Saves, log, shader cache, prepared files and `.ini` files are in
+`~/Library/Application Support/Uncharted Collection/` (`user/last_run.log`; `user/launcher.log` is the last start's
+complete output).
+
+**From Terminal**, with the `BB_` variables of section 5:
+
+```bash
+cd "/Applications/Uncharted Collection.app/Contents/Resources/uncharted-macos"
+BB_GAME_DIR=/path/to/CUSA02344 BB_EXE=u1 ./run.sh
+```
+
+**Testing it** without touching your own data: `open --env BB_APP_DATA_DIR=/tmp/somewhere "dist/Uncharted Collection.app"`.
+The launcher prints each dialog it shows to stderr (`open --stderr <file>`). The source is `packaging/macos/launcher.m`.
 
 More on the history and design of the port: [macos/README.md](macos/README.md).

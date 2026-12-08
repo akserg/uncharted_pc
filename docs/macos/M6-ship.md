@@ -37,7 +37,7 @@ A zip that a macOS 15.4+ user can unpack and run.
 |---|---|
 | 1. `run.sh` works from any new terminal | **done**, commit `a104ddc` |
 | 2. Packaging (`package.sh`, dylib bundle) | **done**, commit `0bede7e` (see "Task 2" below) |
-| 3. `.app` bundle, signing | not started |
+| 3. `.app` bundle, signing | **done**, commit `e9b48b0` (see "Task 3" below) |
 | 4. `docs/MACOS_BUILD.md` | **done**, commit in the docs commit that follows `a104ddc` (`git log -- docs/MACOS_BUILD.md`) |
 | 5. Clean-machine test | not started |
 | 6. Rebase onto upstream, PR decision | not started |
@@ -164,3 +164,67 @@ Open:
 - Zips already in `dist/` from before this change still contain the paths: do not publish them.
 - Network functions and video playback were not exercised with the rebuilt libraries.
 
+
+### Task 3: the app (2026-12-08, branch `macos`, commit `e9b48b0`)
+
+`package.sh` now also builds `Uncharted Collection.app`. The release zip holds the app and `README-macOS.txt`
+(`uncharted-macos-e9b48b0.zip`, 21 MB). `dist/` also gets the app and, as before, the folder package.
+
+```
+Uncharted Collection.app/Contents/
+  Info.plist                       io.github.akserg.uncharted-macos, min 15.4, games category, high resolution
+  MacOS/uncharted-launcher         packaging/macos/launcher.m, arm64 + x86_64
+  Resources/AppIcon.icns           drawn by packaging/windows/make_uncharted_icon.py
+  Resources/uncharted-macos/       run.sh, bin/, scripts/, licenses/
+```
+
+Decisions:
+
+- **Launcher: Objective-C, not a script.** A script cannot answer the "open" event of a second double-click (to bring
+  the game to the front) and has no window server connection for its dialogs and Dock icon. The arm64 half runs
+  without Rosetta, so it can report that Rosetta is missing. It uses `NSOpenPanel` and `NSAlert`, not `osascript`.
+- **No `LSEnvironment`** (`run.sh` exports `ROSETTA_ADVERTISE_AVX=1`) and **no `LSArchitecturePriority`** (the
+  launcher is native; `bb-probe` is x86_64 only).
+- **Ad-hoc signature, no hardened runtime, no entitlements.** The game runs under Rosetta like this (checked below).
+  The three entitlements of the task list only relax the hardened runtime, which matters with notarization.
+- **Data:** `~/Library/Application Support/Uncharted Collection/` (`user/`, `out/`, the `.ini` files,
+  `game-folder.txt`, `running.lock`). `run.sh` chooses it when it lies inside an `.app`; `BB_APP_DATA_DIR` overrides
+  it and `BB_OUT_DIR` overrides the prepared files' folder. The checkout and the folder package are unchanged.
+- The launcher runs `run.sh` with the package as the current folder, because "Apply and restart" runs `bash run.sh`.
+- Required for a game folder: the Uncharted 1 files of `GAME_FILES.md`. Missing U2/U3 files only warn.
+- On a failed run `user/last_run.log` is replaced by `user/launcher.log` (everything `run.sh` printed): `run.sh`
+  starts `last_run.log` after preparing the game and does not stop if preparing fails, so the cause was missing.
+- The launcher leaves the Dock once the game has its window; the game shows there as `bb-probe` with a generic icon.
+- The icon needs Pillow on the build machine; `package.sh` installs it into `out/icon-venv` if `python3` has none.
+- The leak check also allows the bundle identifier, which contains the account name.
+
+Verification (macOS 26.7.3, zips unpacked under `/tmp`, data folders set with `open --env BB_APP_DATA_DIR=`; the owner's
+`user/` and Application Support were not used):
+
+- Gate: `CHECK PASS gate [0:20]`. Leak check passes over the app and the folder package.
+- `codesign --verify --deep --strict`: `valid on disk`, `satisfies its Designated Requirement`; the 15 Mach-O files
+  verify and reference only `@loader_path`, `/usr/lib` and `/System`. `spctl -a -vv`: `rejected` (expected).
+- With a quarantine attribute, `open` shows: "“Uncharted Collection” Not Opened. Apple could not verify “Uncharted
+  Collection” is free of malware..." with `Done` and `Move to Bin`. The app was translocated.
+- Fresh data folder: the folder picker appears. The game folder was then given through `game-folder.txt`. Collection
+  menu and U1 New Game into gameplay on the cargo ship (opening video played; 56 to 60 fps), driven with
+  `BB_PAD_FILE`, seen through frame dumps. `cpuid avx=1`. Normal quit: exit code 0, no dialog. The app was still
+  identical to the zip and verified.
+- Second `open` while running: one launcher, one `bb-probe`, the game came to the front. `open -n`: "Uncharted
+  Collection is already running". Quitting the launcher ends the game.
+- Empty folder: "Game files are missing", listing the six files. Empty files with the right names: "The game stopped
+  with an error", and `last_run.log` holds the preparation error.
+- Option held while opening (synthetic key event): the picker appears although a folder is saved.
+- The app's `run.sh` from a shell (temporary `HOME`), the folder package and the checkout reach the presenter line.
+- The `e9b48b0` zip: 60 fps at the first screens, quit, signature still valid. The gameplay run used an earlier build
+  of the same session; later changes were in the launcher only.
+
+Unverified:
+
+- No screenshot of the dialogs (this terminal has no Screen Recording permission). Their texts were taken from the
+  launcher's stderr and, for Gatekeeper, from accessibility.
+- Nothing was clicked in the launcher's dialogs or the picker: choosing a folder, "Show Log", "Install" and the other
+  buttons. The Rosetta, Command Line Tools, Intel, old-macOS and "not all three games" dialogs never appeared.
+- "Open Anyway" and a run after it, including whether macOS then lets the bundled programs start without removing the
+  quarantine attribute.
+- "Apply and restart" and switching games from the app. A clean account or second Mac (task 5), and macOS 15.4.
