@@ -55,7 +55,7 @@ Build and test fixes in the merge commit:
 | `acd4e0c` low latency | no Reflex or Anti-Lag on MoltenVK: inactive | nothing |
 | `bbport_wait.h`, `SharedFirstMutex` | `std::atomic::wait` outside Windows | nothing |
 | `4da203a` `runtime_quit` | every exit flushes the pipeline cache; the game switch works | nothing |
-| guest code patches | byte patches apply (job worker idle wait, job descriptor guard, U2 convoy sink). Thunk-based ones (U1 physics fix, follow camera, job wait) stay off: no thunk memory near the image | open point |
+| guest code patches | byte patches apply (job worker idle wait, job descriptor guard, U2 convoy sink). Thunk-based ones (U1 physics fix, follow camera, job wait) stayed off: no thunk memory near the image | closed in M7 round 10 (`c4729bd`) |
 
 ### `run.sh`
 
@@ -103,7 +103,8 @@ reached the presenter line and ran at 60 fps with no `mvk-error`.
 
 - The U3 crash at `0xd9d117` is neither reproduced nor shown fixed.
 - U3 jacket and satchel cloth are still skipped.
-- Thunk-based guest patches do not install on macOS (`near_image_memory` returns NULL outside Windows).
+- Closed in M7 round 10 (`c4729bd`): thunk-based guest patches did not install on macOS (`near_image_memory` returned
+  NULL outside Windows; Linux still does).
 - Wave-step LDS barriers are inactive on MoltenVK; `BB_LDS_BARRIERS=1` was not tried.
 - Upstream's pipeline cache probably has the same stale-key problem on other platforms; the fix here is macOS only.
 - The first start after this merge rebuilds the shader cache, so it stutters until the cache is warm again.

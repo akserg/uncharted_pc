@@ -243,6 +243,12 @@ once a second in `user/last_run.log`.
   in front.
 - **Camera creeps by itself:** see section 7; press F9 (or the chord) with the sticks at rest, or raise
   `BB_STICK_DEADZONE_RIGHT` (default 8689, up to 32767).
+- **A crash or odd behaviour that may come from a game patch:** at start the port patches the game's code (the
+  `Callbacks:`, `Job wait:` and `U1 physics:` lines in `user/last_run.log`): crash fixes, the Uncharted 2 Chapter
+  Select weapons and the mouse camera. **`BB_CALLBACKS=0`** turns off every patch listed on a `Callbacks:` line;
+  **`BB_CALLBACKS_SKIP=<text>`** only those whose name contains the text (e.g. `BB_CALLBACKS_SKIP=mouse`). The job
+  wait has its own switch, `BB_JOB_LOCK_WAIT_MS=0`; the Uncharted 1 physics frame-rate scaling has
+  `BB_U1_STICKY=0`, `BB_U1_SETTLE=0` and `BB_U1_DAMPING=0`.
 
 ## 10. Packaged build
 
