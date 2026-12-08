@@ -76,14 +76,14 @@ static int wanted(ZydisMnemonic m) {
 
 /* Thunk memory: within rel32 reach of the whole image. */
 static unsigned char *near_image(size_t size) {
+#ifdef __APPLE__
+    return bb_darwin_map_near_image(image,image_size,size);
+#else
     const uint64_t base=(uint64_t)(uintptr_t)image, start=(base+image_size+(48u<<20)+0xffff)&~(uint64_t)0xffff;
     for (uint64_t at=start; at+size-base<UINT64_C(0x7ff00000); at+=1u<<16) {
 #ifdef _WIN32
         void *p=VirtualAlloc((void *)(uintptr_t)at,size,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE);
         if (p) return p;
-#elif defined(__APPLE__)
-        void *p=bb_darwin_map_at((void *)(uintptr_t)at,size,PROT_READ|PROT_WRITE|PROT_EXEC); /* hint, verified */
-        if (p!=MAP_FAILED) return p;
 #else
         void *p=mmap((void *)(uintptr_t)at,size,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
         if (p==(void *)(uintptr_t)at) return p;
@@ -91,6 +91,7 @@ static unsigned char *near_image(size_t size) {
 #endif
     }
     return NULL;
+#endif
 }
 /* Room for one region's thunk; thunk_commit keeps what it used. */
 static unsigned char *thunk_reserve(void) {

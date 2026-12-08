@@ -905,6 +905,8 @@ static void install_guest_hooks(Segment *segments, uint64_t ns) {
             thunks=VirtualAlloc((void *)(uintptr_t)(((uint64_t)(uintptr_t)image-step-(2u<<20))&~(uint64_t)0xffff),
                                 (size_t)MAX_HOOKS*THUNK,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE);
     }
+#elif defined(__APPLE__)
+    thunks=bb_darwin_map_near_image(image,end_of_image,(size_t)MAX_HOOKS*THUNK);
 #endif
     if (!thunks) fail("BB_GUEST_HOOKS: no thunk memory near the image");
     for (const char *p=spec;*p;) {
@@ -965,6 +967,12 @@ static unsigned char *near_image_memory(size_t size) {
             memory=VirtualAlloc((void *)(uintptr_t)(((uint64_t)(uintptr_t)image-step-(2u<<20))&~(uint64_t)0xffff),
                                 size,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE);
     }
+#elif defined(__APPLE__)
+    /* Thunks are written before the jump into them, and all before the guest first runs: Rosetta
+     * translates code at its first execution, so nothing needs flushing. */
+    memory=bb_darwin_map_near_image(image,guest_image_size,size);
+    if (memory) printf("MACOS: %zu bytes of thunk memory at %p, %" PRIu64 " MiB past the image's start\n",size,
+                       (void *)memory,(uint64_t)(memory-image)>>20);
 #else
     (void)size;
 #endif

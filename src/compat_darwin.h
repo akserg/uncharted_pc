@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdint.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -99,6 +100,20 @@ static inline void *bb_darwin_map_at(void *wanted, size_t size, int prot) {
     if (got == MAP_FAILED || got == wanted) return got;
     munmap(got, size);
     return MAP_FAILED;
+}
+/* Thunk memory (cpu_patch.c, probe.c): anonymous RWX within rel32 reach of the whole guest image
+ * [image, image+image_size), searched upwards in 64 KiB steps from 48 MiB past its end. The image sits
+ * below 2 GiB (runtime_image_map), so the reach ends below 4 GiB: far under the low allocator
+ * (0x800000000) and the guest's memory areas (BB_USER_MIN), which map with MAP_FIXED. Only free
+ * ranges are taken (bb_darwin_map_at). NULL if none is left. */
+static inline void *bb_darwin_map_near_image(const void *image, uint64_t image_size, size_t size) {
+    const uint64_t base = (uint64_t)(uintptr_t)image;
+    for (uint64_t at = (base + image_size + (48u << 20) + 0xffff) & ~(uint64_t)0xffff;
+         at + size - base < UINT64_C(0x7ff00000); at += 1u << 16) {
+        void *p = bb_darwin_map_at((void *)(uintptr_t)at, size, PROT_READ | PROT_WRITE | PROT_EXEC);
+        if (p != MAP_FAILED) return p;
+    }
+    return NULL;
 }
 #define pthread_mutex_timedlock bb_pthread_mutex_timedlock
 #define pthread_rwlock_timedrdlock bb_pthread_rwlock_timedrdlock
