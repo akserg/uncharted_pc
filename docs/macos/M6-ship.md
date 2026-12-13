@@ -31,7 +31,7 @@ A zip that a macOS 15.4+ user can unpack and run.
 
 ## Result
 
-### Tasks 1 and 4 (2026-11-15, branch `macos`)
+### Task table, and tasks 1 and 4 (2026-11-15, branch `macos`; table updated 2026-12-13)
 
 | Task | State |
 |---|---|
@@ -39,7 +39,7 @@ A zip that a macOS 15.4+ user can unpack and run.
 | 2. Packaging (`package.sh`, dylib bundle) | **done**, commit `0bede7e` (see "Task 2" below) |
 | 3. `.app` bundle, signing | **done**, commit `e9b48b0` (see "Task 3" below) |
 | 4. `docs/MACOS_BUILD.md` | **done**, commit in the docs commit that follows `a104ddc` (`git log -- docs/MACOS_BUILD.md`) |
-| 5. Clean-machine test | not started |
+| 5. Clean-machine test | **done** 2026-12-13, owner test (see "Task 5" below) |
 | 6. Rebase onto upstream, PR decision | not started |
 
 **Task 1.** The Darwin block of `run.sh` now defaults `VULKAN_SDK` (as `build.sh`; stops with a message if the folder
@@ -228,3 +228,60 @@ Unverified:
 - "Open Anyway" and a run after it, including whether macOS then lets the bundled programs start without removing the
   quarantine attribute.
 - "Apply and restart" and switching games from the app. A clean account or second Mac (task 5), and macOS 15.4.
+
+### Task 5: clean-machine test (2026-12-13, owner test of `uncharted-macos-e9b48b0.zip`)
+
+The owner tested the `e9b48b0` release zip (the app and `README-macOS.txt`), marked as downloaded (quarantine
+attribute), in two setups. The app in that zip is the one task 3 verified; `5b17a42` changed only docs.
+
+| Setup | What was done | Result |
+|---|---|---|
+| New standard (non-admin) account `uctest` on the owner's Mac (M4 Max, 48 GB, macOS 26) | unzip; open (blocked); System Settings > Privacy & Security > Open Anyway; folder picker; U1; switch to U2 and to U3 through the collection menu; open with Option held | all worked, no crash |
+| A second Mac (M4 Pro, 24 GB) | the same | all worked, no crash; U1 had some short freezes, no other issue |
+
+What this proves:
+
+- **No SDK or libraries from the build machine are needed.** `uctest` cannot read `~/VulkanSDK` or
+  `~/.local/uncharted-x86_64-v2` of the owner's account, and the second Mac has no copy of the owner's build folders. The game started
+  and rendered, so the bundled MoltenVK, Vulkan loader and libraries were used. (`/opt/homebrew` is shared by all
+  accounts of the owner's Mac; task 2b's `lsof` check showed that nothing is loaded from there.)
+- **The Gatekeeper path of `README-macOS.txt` works:** blocked open, then "Open Anyway", after which the bundled
+  programs (`bb-probe`, the libraries) start without removing the quarantine attribute by hand. This closes the
+  "Open Anyway" point that task 3 left unverified.
+- **The launcher's dialogs work when clicked:** the folder picker accepts a chosen folder (task 3 had set it through
+  `game-folder.txt`), and Option at open shows the picker again.
+- **Game switching from the app works:** U1 to U2 and to U3 through the collection menu (task 3 had not tried it
+  from the app).
+- **A 24 GB Mac runs it**, including U1 gameplay. The short freezes there fit the known first-run behaviour (the
+  shader cache of a new account or Mac is empty and fills as scenes appear) and the known hitches on new scenes; they
+  were not measured or logged.
+
+Not covered by this test:
+
+- macOS 15.4 to 25 (the owner's Mac runs macOS 26; the second Mac's version was not recorded), and a 16 GB Mac.
+- The dialogs for a missing Rosetta 2 or missing Command Line Tools (both Macs had them), "Show Log" and
+  "Apply and restart".
+- Whether the second Mac ever had the Vulkan SDK or Homebrew installed was not recorded.
+
+### Release preparation (2026-12-13)
+
+- `docs/macos/RELEASE-NOTES.md`: the first release notes, for players.
+- The release zip is built by `packaging/macos/package.sh` from the commit that adds this text, with a clean tree
+  (only the `fsr-vulkan` submodule change), so its name is `uncharted-macos-<commit>.zip` without `-dirty`. Its size and
+  SHA-256 go into the GitHub release text. Older zips in `dist/` stay; do not publish those from before `378f7a9` (they
+  hold build-machine paths).
+- Found while writing the notes, not fixed here (docs outside this step): `docs/MACOS_BUILD.md` section 10 still
+  says the package "has not been tried on a second Mac yet"; its Known limits give U2 at about 16 fps (33 fps in the
+  same scene since upstream sync 1, about 49 fps on the U2 route in round 10) and "about 13 GB" in gameplay (the U1
+  benchmark peaks at about 11.4 GB); and `README-macOS.txt` and `MACOS_BUILD.md` ask for 24 GB while the release notes
+  suggest 16 GB or more (tested only on 24 and 48 GB). These go into the zip's README with the next package.
+
+### Acceptance
+
+| Item | State |
+|---|---|
+| Clean-machine test passed | **met** (task 5: clean account and a second Mac). macOS 15.4 itself is not tested. |
+| `docs/MACOS_BUILD.md` exists and is accurate | **exists; mostly accurate.** The three stale statements above need a follow-up docs change. |
+| Release zip attached to a GitHub release on the fork | **open, the owner's step**: create the tag and release, attach the zip, paste the release notes. |
+
+Task 6 (rebase onto upstream, PR decision) is still not started.
