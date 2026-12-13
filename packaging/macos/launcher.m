@@ -8,10 +8,16 @@
 //
 // Nothing is written inside the bundle: everything goes to ~/Library/Application Support/Uncharted Collection
 // (BB_APP_DATA_DIR overrides it; run.sh reads the same variable).
+//
+// The game never outlives the launcher. On SIGTERM, SIGINT, SIGHUP and Quit (also log out and shut down) the
+// launcher ends the game's process group itself. If it dies without running any code (SIGKILL, a crash), a
+// second copy of this program, started with --watch in its own process group, sees it exit and does the same.
 #import <Cocoa/Cocoa.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
+#include <sys/event.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -20,6 +26,67 @@
 extern char **environ;
 
 static NSString *const kName = @"Uncharted Collection";
+
+static _Atomic pid_t gameGroup;   // run.sh's process group; 0 when the game is not running
+static atomic_bool ending;        // the launcher is being ended and is taking the game with it
+
+// ESRCH only: a group of zombies that are not reaped yet answers EPERM and still counts.
+static BOOL groupGone(pid_t group) {
+    return killpg(group, 0) != 0 && errno == ESRCH;
+}
+
+// Ends run.sh, bb-probe and tee. bb-probe takes SIGTERM as closing the window (SDL sends a quit event) and
+// saves its pipeline cache before it exits; SIGKILL is for a game that has not left after 5 seconds.
+static void endGame(pid_t group) {
+    if (groupGone(group)) return;
+    fprintf(stderr, "launcher: ending the game (process group %d)\n", group);
+    killpg(group, SIGTERM);
+    for (int tenth = 1; tenth <= 50; ++tenth) {
+        usleep(100000);
+        if (groupGone(group)) {
+            fprintf(stderr, "launcher: the game ended after %d.%d s\n", tenth / 10, tenth % 10);
+            return;
+        }
+    }
+    fprintf(stderr, "launcher: the game is still running after 5 s; killing it\n");
+    killpg(group, SIGKILL);
+}
+
+// "--watch <launcher pid> <game group>": waits for the launcher to exit, however it does, then ends what is
+// left of the game. After a normal run nothing is left and it exits at once.
+static int watch(pid_t launcher, pid_t group) {
+    if (launcher <= 1 || group <= 1) return 2;
+    int queue = kqueue();
+    struct kevent event;
+    EV_SET(&event, launcher, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+    // Registering fails if the launcher is already gone. getppid: its pid may have been reused by then.
+    if (queue >= 0 && kevent(queue, &event, 1, NULL, 0, NULL) == 0 && getppid() == launcher)
+        while (kevent(queue, NULL, 0, &event, 1, NULL) < 0 && errno == EINTR) {}
+    else
+        while (getppid() == launcher) sleep(1);
+    endGame(group);
+    return 0;
+}
+
+// Off the main thread: it is inside a modal dialog's run loop, or busy, when some signals arrive.
+static void handleSignals(void) {
+    static dispatch_source_t sources[3];
+    const int signals[3] = { SIGTERM, SIGINT, SIGHUP };
+    for (int i = 0; i < 3; ++i) {
+        int number = signals[i];
+        signal(number, SIG_IGN);
+        sources[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)number, 0,
+                                            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+        dispatch_source_set_event_handler(sources[i], ^{
+            if (atomic_exchange(&ending, true)) return;
+            fprintf(stderr, "launcher: signal %d\n", number);
+            pid_t group = gameGroup;
+            if (group) endGame(group);
+            _exit(0);
+        });
+        dispatch_resume(sources[i]);
+    }
+}
 
 // Without these Uncharted 1 does not start (docs/macos/GAME_FILES.md). A trailing slash marks a folder.
 static NSArray<NSString *> *requiredFiles(void) {
@@ -87,8 +154,6 @@ static void bringToFront(NSRunningApplication *app) {
 @implementation Launcher {
     NSString *_data;          // the Application Support folder
     NSString *_payload;       // Contents/Resources/uncharted-macos
-    pid_t _run;               // run.sh, leader of its own process group; 0 when not running
-    BOOL _quitting;
     NSTimer *_watch;
 }
 
@@ -100,7 +165,8 @@ static void bringToFront(NSRunningApplication *app) {
 // A second double-click while this copy is running.
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
     (void)sender; (void)visible;
-    NSRunningApplication *game = _run ? runningGame(_run) : nil;
+    pid_t group = gameGroup;
+    NSRunningApplication *game = group ? runningGame(group) : nil;
     if (game) {
         fprintf(stderr, "launcher: opened again; bringing the game to the front\n");
         bringToFront(game);
@@ -118,10 +184,10 @@ static void bringToFront(NSRunningApplication *app) {
 // Quit from the Dock or the menu, log out, shut down: the game goes too.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
-    if (_run) {
-        _quitting = YES;
-        killpg(_run, SIGTERM);
-    }
+    atomic_store(&ending, true);
+    pid_t group = gameGroup;
+    // Waits here, so that log out and shut down wait for the game too.
+    if (group) endGame(group);
     return NSTerminateNow;
 }
 
@@ -282,8 +348,9 @@ static void bringToFront(NSRunningApplication *app) {
         ask(@"The game could not be started", @(strerror(failed)), @[ @"Quit" ]);
         exit(1);
     }
-    _run = pid;
+    gameGroup = pid;
     fprintf(stderr, "launcher: run.sh started (pid %d), game folder %s\n", pid, gameFolder.fileSystemRepresentation);
+    [self startWatcher:pid];
 
     // Once the game has its window: put it in front and leave the Dock to it.
     _watch = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
@@ -304,12 +371,36 @@ static void bringToFront(NSRunningApplication *app) {
     });
 }
 
+- (void)startWatcher:(pid_t)group {
+    char launcher[16], game[16];
+    snprintf(launcher, sizeof(launcher), "%d", getpid());
+    snprintf(game, sizeof(game), "%d", group);
+    const char *program = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
+    char *const arguments[] = { (char *)program, "--watch", launcher, game, NULL };
+
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    sigset_t all, none;
+    sigfillset(&all);
+    sigemptyset(&none);
+    posix_spawnattr_setsigdefault(&attributes, &all);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    pid_t pid = 0;
+    int failed = posix_spawn(&pid, program, NULL, &attributes, arguments, environ);
+    posix_spawnattr_destroy(&attributes);
+    if (failed) fprintf(stderr, "launcher: the watcher did not start: %s\n", strerror(failed));
+}
+
 - (void)ended:(int)code log:(NSString *)log {
-    _run = 0;
+    // The signal handler ends the launcher once the whole group is gone; run.sh goes first.
+    if (atomic_load(&ending)) return;
+    gameGroup = 0;
     [_watch invalidate];
     fprintf(stderr, "launcher: run.sh ended with exit code %d\n", code);
     // 0: the window was closed or the game quit. 130 and 143: someone interrupted or terminated it on purpose.
-    if (_quitting || code == 0 || code == 128 + SIGINT || code == 128 + SIGTERM) exit(0);
+    if (code == 0 || code == 128 + SIGINT || code == 128 + SIGTERM) exit(0);
 
     // run.sh starts last_run.log only after preparing the game and does not stop if that fails, so the cause can
     // be missing there. launcher.log has everything run.sh printed: make last_run.log that complete record.
@@ -328,7 +419,9 @@ static void bringToFront(NSRunningApplication *app) {
 
 @end
 
-int main(void) {
+int main(int argc, const char *argv[]) {
+    if (argc == 4 && !strcmp(argv[1], "--watch")) return watch(atoi(argv[2]), atoi(argv[3]));
+    handleSignals();
     @autoreleasepool {
         // Read at once: the player lets go of the key soon after opening.
         BOOL option = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;

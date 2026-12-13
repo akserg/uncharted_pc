@@ -219,7 +219,8 @@ prepare_all() {
 prepare_all
 
 # macOS: the probe output is also written to $USER_DIR/last_run.log (one file per run.sh call,
-# appended across loadexec switches).
+# appended across loadexec switches). tee ignores the signals that end a run (the app sends SIGTERM to the whole
+# process group, Ctrl+C is SIGINT): it must take bb-probe's last lines, or bb-probe gets SIGPIPE while closing.
 LAST_RUN_LOG="$USER_DIR/last_run.log"
 [ "$(uname -s)" = Darwin ] && : > "$LAST_RUN_LOG"
 
@@ -235,7 +236,7 @@ while true; do
             --user "$USER_DIR" \
             --timeout "${BB_TIMEOUT:-0}" \
             "${GUEST_ARGS[@]}" \
-            "$@" 2>&1 | tee -a "$LAST_RUN_LOG"
+            "$@" 2>&1 | (trap '' HUP INT TERM; exec tee -a "$LAST_RUN_LOG")
         code=${PIPESTATUS[0]}
     else
         echo "$GAME_LINE"

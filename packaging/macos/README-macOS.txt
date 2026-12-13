@@ -5,7 +5,8 @@ No game files are included.
 
 REQUIREMENTS
   - Apple Silicon Mac (M1 or newer), macOS 15.4 or newer
-  - 24 GB of memory or more
+  - Memory: 24 GB or more; 16 GB has not been tested and is likely too little
+    (about 13 GB in gameplay, about 11.4 GB peak in the U1 benchmark)
   - Rosetta 2 and Apple's Command Line Tools (the app says if one is missing and
     how to install it)
   - Your own decrypted dump of the game, made from your own console and copy.
@@ -40,7 +41,8 @@ INSTALL AND RUN
 
   The first start prepares the game and compiles shaders, so it is slow: the
   window can take a few minutes to appear, and the START screen over a minute
-  more. Quit by closing the game window.
+  more. Quit by closing the game window; quitting "Uncharted Collection" (for
+  example at log out) ends the game too.
 
 SAVES, SETTINGS, LOG
   Everything is kept in your Library folder, not in the app:
@@ -80,9 +82,10 @@ CONTROLS
 KNOWN LIMITS
   - Only Uncharted 1 has been played far. Uncharted 2 has not been tested
     through, and Uncharted 3 is not playable to the end.
-  - Uncharted 2 is slow: about 16 fps on an M4 Max in the train level.
-    Started from Terminal, BB_U2_FAST=1 gives about 29 fps there, but guns are
-    drawn black and crashes after checkpoints and in cutscenes can come back.
+  - Uncharted 2 is slower than 60 fps: on an M4 Max about 33 fps in the train
+    level and about 49 fps on average over the test route. Started from
+    Terminal, BB_U2_FAST=1 is faster, but guns are drawn black and crashes
+    after checkpoints and in cutscenes can come back.
   - Uncharted 3: cloth (jackets, awnings, young Nate's satchel) is static, and
     some meshes flash.
   - Uncharted 3 can crash occasionally, seen after 12 minutes or more of play.
