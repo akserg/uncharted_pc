@@ -19,8 +19,8 @@ from there.
 - macOS 15.4 or newer (Rosetta 2 translates AVX from 15.4 on). Tested on macOS 26.
 - Rosetta 2 and Apple's Command Line Tools (for `python3`, which prepares the game files). The app tells you if one
   is missing and how to install it.
-- **16 GB of memory or more suggested.** The Uncharted 1 benchmark peaks at about 11.4 GB for the game alone, and
-  macOS needs room on top. Tested on Macs with 24 GB and 48 GB; 16 GB has not been tried.
+- **Memory: 24 GB or more;** 16 GB has not been tested and is likely too little (about 13 GB in gameplay, about
+  11.4 GB peak in the U1 benchmark). Tested on Macs with 24 GB and 48 GB.
 - About 60 GB of free disk space for the game files, plus room for the shader cache.
 
 ### Your own game dump
@@ -47,7 +47,8 @@ may be left out, but not `eboot.bin`. This project does not provide game files o
    to choose another one.
 
 The first start prepares the game and compiles shaders, so it is slow: the window can take a few minutes to appear,
-and the START screen over a minute more. Later starts take seconds. Quit by closing the game window.
+and the START screen over a minute more. Later starts take seconds. Quit by closing the game window; quitting
+**Uncharted Collection** (for example at log out) ends the game too.
 
 To update, replace the app. Saves and settings are not inside the app, so they stay.
 

@@ -9,7 +9,8 @@ Vulkan on **MoltenVK** (Vulkan on top of Metal).
 Requirements:
 
 - Apple Silicon Mac (M1 or newer), **macOS 15.4 or newer** (Rosetta must translate AVX/AVX2, which it does from 15.4 on)
-- **24 GB unified memory or more.** 16 GB is not supported (the game alone needs about 13 GB, see Known limits)
+- **Memory: 24 GB or more;** 16 GB has not been tested and is likely too little (about 13 GB in gameplay, about
+  11.4 GB peak in the U1 benchmark)
 - Rosetta 2
 - Xcode Command Line Tools (`xcode-select --install`)
 - About 60 GB of free disk space for the game files
@@ -206,11 +207,11 @@ once a second in `user/last_run.log`.
   synchronous encoding of heavy frames; no fix is known.
 - **Uncharted 1 speed with the scalar copy on:** `BB_SCALAR_COPY64_SYNC=2` (off by default on macOS, section 5)
   costs frame rate: in one measured scene (chapter 13) 51 fps on average instead of 60, with stretches at 41 fps.
-- **Uncharted 2 speed:** far below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max the
-  train level (chapter "Locomotion") runs at about **16 fps** (15 without the side queue; about **29 fps** with
-  `BB_U2_FAST=1`, section 5, which draws guns black). A lighter temple scene ran at about 30 fps before the side
-  queue and has not been measured since. The remaining time goes to waits for the GPU that keep what the game
-  reads back in order.
+- **Uncharted 2 speed:** below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max the
+  train level (chapter "Locomotion") runs at about **33 fps** in the scene measured in round 2 of
+  `docs/macos/M7-u2-u3.md` (since upstream sync 1), and the Uncharted 2 test route averages about **49 fps** (round 10).
+  `BB_U2_FAST=1` (section 5) is still there: faster, but it draws guns black; its speed has not been measured since
+  the sync.
 - **Games:** Uncharted 1 is the only game played far (to "Showdown"). Uncharted 2 has not been tested through.
   Uncharted 3 loads chapter 1 into gameplay (about 35 fps in the opening pub fight) and the Cartagena chapter
   (about 14 fps in the square in the test setup, 33 fps in the owner's play), but **cloth and skinned meshes are
@@ -225,7 +226,8 @@ once a second in `user/last_run.log`.
   spec) and send `user/last_run.log`. A caller's `BB_SKIP_SHADERS` wins and an empty value turns the skip off.
   Not playable to the end.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
-- **Memory:** about 13 GB in gameplay (7 GB at the START menu), on top of macOS itself.
+- **Memory:** 24 GB or more; 16 GB has not been tested and is likely too little (about 13 GB in gameplay, about
+  11.4 GB peak in the U1 benchmark). At the START menu the game uses about 7 GB.
 - **Rosetta:** see section 1.
 
 ## 9. Troubleshooting
@@ -276,7 +278,9 @@ name. It allows three strings that do not come from your build: the source addre
 bundle identifier and the folder LunarG compiled into their Vulkan loader. The version in the zip name ends in `-dirty` when tracked files differ from
 the commit (submodules are ignored).
 
-It has not been tried on a second Mac yet.
+The `e9b48b0` release zip was tested as a download on a second Mac (M4 Pro, 24 GB) and in a fresh standard account on
+the build Mac (M4 Max, 48 GB): all three games started from the app without a crash; Uncharted 1 had some short
+freezes on the second Mac ([macos/M6-ship.md](macos/M6-ship.md), task 5). macOS 15.4 to 25 has not been tested.
 
 ## 11. App
 
@@ -285,6 +289,11 @@ with `eboot.bin`) and remembers it; hold **Option** while opening to choose agai
 Uncharted 1, and the in-game menu switches games. Before starting it checks the macOS version, the processor, Rosetta 2
 and `python3`, and says what to do if one is missing. If the game ends with an error, it offers to show the log. Only
 one copy runs at a time. In the Dock the running game appears as `bb-probe`.
+
+**Quitting.** The game never outlives the app. Quit (Dock menu, Cmd-Q, log out, shut down) and `SIGTERM`, `SIGINT` or
+`SIGHUP` to the launcher send `SIGTERM` to the game, which closes as if its window were closed; a game still running
+after 5 seconds is killed. While the game runs there is a second `uncharted-launcher` process (`--watch`): it does the
+same if the launcher is killed outright.
 
 **First open of a download.** The app is signed ad hoc, not notarized, so macOS blocks it once: close the message
 with "Done", then System Settings > Privacy & Security > "Open Anyway". Or remove the flag:

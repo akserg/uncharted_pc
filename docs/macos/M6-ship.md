@@ -229,6 +229,46 @@ Unverified:
   quarantine attribute.
 - "Apply and restart" and switching games from the app. A clean account or second Mac (task 5), and macOS 15.4.
 
+### Task 3b: the game never outlives the launcher (2026-12-13, branch `macos`, commit `2ffbcd6`)
+
+**Problem** (round 5): `SIGTERM` to the launcher left `bb-probe` running. The launcher had no handler for it, so it
+died at once, and the game is in its own process group.
+
+**bb-probe on `SIGTERM`** (unchanged). `probe.c` installs no handler; SDL does when the window is created, and turns
+`SIGTERM` and `SIGINT` into `SDL_EVENT_QUIT`. That is the path of closing the window: it prints `Window closed (...)`,
+flushes the shader cache and saves the driver's pipeline cache (`vulkan_driver.vkc`, if it changed since the last
+periodic save), then `_Exit(0)`. It does not wait for a save-data write in progress (closing the window does not
+either; only "Quit game" in the settings overlay does). Before the window exists, and on `SIGHUP`, the process just
+dies, so the launcher only ever sends `SIGTERM`.
+
+**Fixed:**
+
+- `launcher.m`: on `SIGTERM`, `SIGINT`, `SIGHUP` (handled off the main thread, so a dialog does not block them) and in
+  `applicationShouldTerminate` (Quit, log out, shut down) it sends `SIGTERM` to `run.sh`'s process group, waits up to
+  5 s for the group to empty, then sends `SIGKILL`.
+- Launcher killed by `SIGKILL` or crashing: a second copy of the launcher binary (`--watch <launcher pid> <group>`, its
+  own process group) waits for the launcher to exit with kqueue `NOTE_EXIT` and does the same. After a normal run the
+  group is already empty and it exits.
+- `run.sh`: `tee` ignores `HUP`, `INT` and `TERM`. Without this the group signal killed `tee` first: the last lines
+  were lost and `bb-probe` could get `SIGPIPE` before saving its cache. The same applied to Ctrl+C in a terminal.
+
+**Verification** (gate `CHECK PASS gate [0:54]`; a copy of the `e89dc7b` app under `/tmp` with the new launcher and
+`run.sh`, re-signed; its own data folder; U1 at the first screens):
+
+| Ended by | Nothing left after | Log |
+|---|---|---|
+| `SIGTERM` to the launcher | 0.2 s | ends with `Window closed (...)` |
+| `osascript -e 'quit app "Uncharted Collection"'` | 0.2 s | the same; `vulkan_driver.vkc` written in the second of the quit |
+| `SIGKILL` to the launcher | 0.2 s (the watcher) | the same; cache written in the second of the kill |
+| The game window's close button | 0.6 s | the same; `run.sh ended with exit code 0`, no launcher or watcher left |
+| `SIGTERM` or `SIGKILL` to the launcher, game made to ignore `SIGTERM` (`trap "" TERM` added to the test copy's `run.sh`) | 5.3 s | `the game is still running after 5 s; killing it` |
+| `SIGHUP` with the folder picker up | at once | |
+| `SIGINT` to the group of `run.sh` started from a shell | at once | `run.sh` exit 0, `Window closed (...)` |
+
+A second `open` while the game ran still brought it to the front. Not tried: a real log out or shut down, Cmd-Q and
+the Dock menu (the same `applicationShouldTerminate` as the `osascript` quit), "Apply and restart" (it replaces
+`bb-probe` with `bash run.sh` in the same group), and a quit during a save.
+
 ### Task 5: clean-machine test (2026-12-13, owner test of `uncharted-macos-e9b48b0.zip`)
 
 The owner tested the `e9b48b0` release zip (the app and `README-macOS.txt`), marked as downloaded (quarantine
@@ -275,13 +315,18 @@ Not covered by this test:
   same scene since upstream sync 1, about 49 fps on the U2 route in round 10) and "about 13 GB" in gameplay (the U1
   benchmark peaks at about 11.4 GB); and `README-macOS.txt` and `MACOS_BUILD.md` ask for 24 GB while the release notes
   suggest 16 GB or more (tested only on 24 and 48 GB). These go into the zip's README with the next package.
+- Fixed with task 3b (2026-12-13). Owner decision: 24 GB or more stays the requirement; the release notes,
+  `README-macOS.txt` and `MACOS_BUILD.md` now say "24 GB or more; 16 GB has not been tested and is likely too little
+  (about 13 GB in gameplay, about 11.4 GB peak in the U1 benchmark)". `MACOS_BUILD.md` section 10 and the Uncharted 2
+  speed are updated, also in `README-macOS.txt`. Bug reports go to the fork's issue tracker. The release zip is now
+  built from the commit that adds this line.
 
 ### Acceptance
 
 | Item | State |
 |---|---|
 | Clean-machine test passed | **met** (task 5: clean account and a second Mac). macOS 15.4 itself is not tested. |
-| `docs/MACOS_BUILD.md` exists and is accurate | **exists; mostly accurate.** The three stale statements above need a follow-up docs change. |
+| `docs/MACOS_BUILD.md` exists and is accurate | **met** (2026-12-13: the three stale statements are fixed). The from-scratch build steps have not been run on a machine without the SDK and libraries (task 4). |
 | Release zip attached to a GitHub release on the fork | **open, the owner's step**: create the tag and release, attach the zip, paste the release notes. |
 
 Task 6 (rebase onto upstream, PR decision) is still not started.
