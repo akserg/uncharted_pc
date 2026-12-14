@@ -43,9 +43,11 @@ game_defaults() {
                                        *" BB_GPU_MERGE "*) ;;
                                        *) note=" (GPU_MERGE=0: macOS default)" ;;
                                    esac
-                                   # Cloth solvers burst or draw wrong on MoltenVK: awning 809864d3 (round 5), jacket
-                                   # 4e4d676b / e0463cdf, satchel 1c957b01 (round 9). Skipping leaves cloth static but
-                                   # whole. A caller's BB_SKIP_SHADERS wins; empty disables.
+                                   # Cloth solvers that still go wrong on MoltenVK, also with the LDS barriers (round
+                                   # 12): 809864d3 bursts the awnings, e0463cdf / 4e4d676b cut Drake's / Sully's
+                                   # jacket short, 1c957b01 writes NaN into the game's heap. Skipping leaves cloth
+                                   # static (and young Nate's satchel, which follows 809864d3, sticking out).
+                                   # A caller's BB_SKIP_SHADERS wins; empty disables.
                                    skip=809864d3,4e4d676b,e0463cdf,1c957b01
                                fi ;;
         *)                     key="$1" ;;
