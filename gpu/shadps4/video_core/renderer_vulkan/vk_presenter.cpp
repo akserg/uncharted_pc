@@ -27,6 +27,8 @@
 #include <chrono>
 #include <cmath>
 #include <csetjmp>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -716,6 +718,20 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     return frame;
 }
 
+#ifdef __APPLE__
+/// bbport macOS: the end of the wait at start. The app's launcher closes its "preparing" panel on this log line,
+/// and run.sh finds in the stamp file that this build has started this game before (so the next start is fast).
+static void NoteFirstFrame() {
+    std::printf("GPU: first frame presented\n");
+    std::fflush(stdout);
+    const char* path = std::getenv("BB_START_STAMP_FILE");
+    const char* text = std::getenv("BB_START_STAMP");
+    if (path && *path && text) {
+        std::ofstream{path, std::ios::trunc} << text << '\n';
+    }
+}
+#endif
+
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
     // Free the frame for reuse
     const auto free_frame = [&] {
@@ -803,6 +819,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     free_frame();
     if (game_frame) {
         DebugState.IncFlipFrameNum();
+#ifdef __APPLE__
+        static bool first_frame_noted = false; // one thread presents the game's frames
+        if (!first_frame_noted) {
+            first_frame_noted = true;
+            NoteFirstFrame();
+        }
+#endif
     }
 }
 

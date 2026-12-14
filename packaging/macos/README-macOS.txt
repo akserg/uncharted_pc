@@ -39,9 +39,14 @@ INSTALL AND RUN
   3. Choose your game folder, the one with eboot.bin. The app remembers it.
      To choose another one, hold Option while opening the app.
 
-  The first start prepares the game and compiles shaders, so it is slow: the
-  window can take a few minutes to appear, and the START screen over a minute
-  more. Quit by closing the game window; quitting "Uncharted Collection" (for
+  After an install, an update or a macOS update the first start is slower:
+  the game window stays black for about half a minute (longer on slower Macs)
+  while macOS translates the program and shaders are compiled. A small
+  "Preparing the game" panel shows that it is working. Later starts show the
+  first picture after about 7 seconds. The START screen takes about a minute
+  more, because of the game's own logos.
+
+  Quit by closing the game window; quitting "Uncharted Collection" (for
   example at log out) ends the game too.
 
 SAVES, SETTINGS, LOG

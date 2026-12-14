@@ -226,12 +226,35 @@ prepare_all
 LAST_RUN_LOG="$USER_DIR/last_run.log"
 [ "$(uname -s)" = Darwin ] && : > "$LAST_RUN_LOG"
 
+# macOS: sets FIRST_START to a message when this build has not started this game yet (a new install, an update or a macOS update): Rosetta
+# translates the program and Metal compiles the first shaders before anything is drawn. bb-probe writes the stamp when it
+# has presented the first frame. The app's launcher looks for "First start of " in this output (launcher.m).
+first_start_note() {
+    local library="$PORT/out/gpu/libbbgpu.dylib" name
+    [ -n "$PACKAGED" ] && library="$PORT/bin/libbbgpu.dylib"
+    case "$EXE" in
+        eboot.bin)             name="Uncharted 1" ;;
+        big2-ps4_Shipping.elf) name="Uncharted 2" ;;
+        big3-ps4_Shipping.elf) name="Uncharted 3" ;;
+        *)                     name="$EXE" ;;
+    esac
+    export BB_START_STAMP_FILE="$USER_DIR/started-${EXE%.*}.txt"
+    BB_START_STAMP="$(stat -f '%z-%m' "$PROBE" "$library" 2>/dev/null | tr '\n' ' ')macOS $(sw_vers -buildVersion)"
+    export BB_START_STAMP
+    FIRST_START=""
+    if [ "$(cat "$BB_START_STAMP_FILE" 2>/dev/null)" != "$BB_START_STAMP" ]; then
+        FIRST_START="First start of $name with this version: preparing shaders, this can take a minute. Later starts are fast."
+    fi
+}
+
 while true; do
     rm -f "$BB_LOADEXEC_FILE"
     game_defaults "$EXE"
     export BB_EXE="$EXE"    # as run.py: an in-game restart starts the running game again
     if [ "$(uname -s)" = Darwin ]; then
         echo "$GAME_LINE" | tee -a "$LAST_RUN_LOG"
+        first_start_note    # exports, so not in a pipe
+        [ -n "$FIRST_START" ] && echo "$FIRST_START" | tee -a "$LAST_RUN_LOG"
         "$PROBE" "$OUT/boot-linked.bin" \
             --content-profile "$OUT/content.bin" \
             --app0 "$GAME" \

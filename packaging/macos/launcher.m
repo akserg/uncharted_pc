@@ -142,10 +142,85 @@ static NSRunningApplication *runningGame(pid_t group) {
     return nil;
 }
 
+// The frame of that game's window, in AppKit's screen coordinates; the main display's while it has none.
+static NSRect gameFrame(pid_t group) {
+    NSRect display = NSScreen.screens.firstObject.frame;   // the one with the origin, where the game's window opens
+    NSRunningApplication *game = runningGame(group);
+    if (!game) return display;
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+    for (NSDictionary *window in windows) {
+        CGRect frame;
+        if ([window[(__bridge id)kCGWindowOwnerPID] intValue] == game.processIdentifier &&
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge id)kCGWindowBounds], &frame) &&
+            frame.size.width > 400)
+            return NSMakeRect(frame.origin.x, NSMaxY(display) - CGRectGetMaxY(frame), frame.size.width, frame.size.height);
+    }
+    return display;
+}
+
 static void bringToFront(NSRunningApplication *app) {
     if (@available(macOS 14.0, *)) [NSApp yieldActivationToApplication:app];
     [app activateWithOptions:NSApplicationActivateAllWindows];
 }
+
+// A small window over the still black game window while the game prepares its first frame. It never takes the
+// keyboard, the mouse or the active state: the game is the active app and has the controller.
+@interface WaitPanel : NSPanel
+@end
+
+@implementation WaitPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+
+- (void)centerOn:(NSRect)frame {
+    NSPoint origin = NSMakePoint(round(NSMidX(frame) - self.frame.size.width / 2),
+                                 round(NSMidY(frame) - self.frame.size.height / 2));
+    if (!NSEqualPoints(origin, self.frame.origin)) [self setFrameOrigin:origin];
+}
+
+- (instancetype)initForWait {
+    self = [super initWithContentRect:NSMakeRect(0, 0, 380, 84)
+                            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                              backing:NSBackingStoreBuffered defer:NO];
+    if (!self) return nil;
+    self.title = @"Preparing the game";
+    self.level = NSFloatingWindowLevel;
+    self.hidesOnDeactivate = NO;
+    self.ignoresMouseEvents = YES;
+    self.releasedWhenClosed = NO;
+    self.opaque = NO;
+    self.backgroundColor = NSColor.clearColor;
+    // Also over a full-screen game, which has a Space of its own.
+    self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                              NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+
+    NSVisualEffectView *back = [[NSVisualEffectView alloc] initWithFrame:self.contentView.bounds];
+    back.material = NSVisualEffectMaterialHUDWindow;
+    back.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    back.state = NSVisualEffectStateActive;
+    back.wantsLayer = YES;
+    back.layer.cornerRadius = 12;
+    self.contentView = back;
+
+    NSProgressIndicator *spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 26, 32, 32)];
+    spinner.style = NSProgressIndicatorStyleSpinning;
+    [spinner startAnimation:nil];
+    [back addSubview:spinner];
+
+    NSTextField *title = [NSTextField labelWithString:@"Preparing the game"];
+    title.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    title.frame = NSMakeRect(68, 50, 300, 20);
+    [back addSubview:title];
+    NSTextField *text = [NSTextField wrappingLabelWithString:@"The first start after an install or update can take "
+                                                             @"a minute. Later starts are fast."];
+    text.font = [NSFont systemFontOfSize:12];
+    text.textColor = NSColor.secondaryLabelColor;
+    text.selectable = NO;
+    text.frame = NSMakeRect(68, 14, 300, 34);
+    [back addSubview:text];
+    return self;
+}
+@end
 
 @interface Launcher : NSObject <NSApplicationDelegate>
 @property BOOL chooseAgain;   // Option was held while opening
@@ -155,6 +230,13 @@ static void bringToFront(NSRunningApplication *app) {
     NSString *_data;          // the Application Support folder
     NSString *_payload;       // Contents/Resources/uncharted-macos
     NSTimer *_watch;
+    // The wait for the first frame, followed through what run.sh and the game print (launcher.log).
+    NSTimer *_wait;
+    NSFileHandle *_output;
+    NSMutableData *_line;     // the part of the last line that has been read
+    NSDate *_waitStart;       // nil: the game has presented a frame
+    BOOL _firstStart;         // run.sh said that this build has not started this game yet
+    WaitPanel *_panel;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -185,6 +267,7 @@ static void bringToFront(NSRunningApplication *app) {
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
     atomic_store(&ending, true);
+    [self endWait:@"quit"];
     pid_t group = gameGroup;
     // Waits here, so that log out and shut down wait for the game too.
     if (group) endGame(group);
@@ -351,6 +434,7 @@ static void bringToFront(NSRunningApplication *app) {
     gameGroup = pid;
     fprintf(stderr, "launcher: run.sh started (pid %d), game folder %s\n", pid, gameFolder.fileSystemRepresentation);
     [self startWatcher:pid];
+    [self followOutput:log];
 
     // Once the game has its window: put it in front and leave the Dock to it.
     _watch = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
@@ -369,6 +453,61 @@ static void bringToFront(NSRunningApplication *app) {
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         dispatch_async(dispatch_get_main_queue(), ^{ [self ended:code log:log]; });
     });
+}
+
+// Shows the panel while a game prepares its first frame: 5 s after the start if this is the first start of that game
+// with this build, 15 s otherwise (a normal start takes about 7 s on an M4 Max; Metal may have lost its cache).
+// Also after a switch in the collection menu and after "Apply and restart": run.sh prints the same lines again.
+- (void)followOutput:(NSString *)log {
+    _output = [NSFileHandle fileHandleForReadingAtPath:log];
+    _line = [NSMutableData data];
+    _waitStart = [NSDate date];
+    _wait = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        [self readOutput];
+        if (!self->_waitStart) return;
+        if (self->_panel) {
+            [self->_panel centerOn:gameFrame(gameGroup)];   // the game's window may have opened or moved meanwhile
+            return;
+        }
+        NSTimeInterval waited = -self->_waitStart.timeIntervalSinceNow;
+        if (waited < (self->_firstStart ? 5 : 15)) return;
+        self->_panel = [[WaitPanel alloc] initForWait];
+        [self->_panel centerOn:gameFrame(gameGroup)];
+        [self->_panel orderFrontRegardless];
+        fprintf(stderr, "launcher: panel \"%s\" after %.1f s\n", self->_panel.title.UTF8String, waited);
+    }];
+}
+
+- (void)readOutput {
+    NSData *more = [_output readDataToEndOfFileAndReturnError:nil];
+    if (!more.length) return;
+    [_line appendData:more];
+    const char *start = _line.bytes, *end = start + _line.length, *newline;
+    while (start < end && (newline = memchr(start, '\n', (size_t)(end - start)))) {
+        size_t length = (size_t)(newline - start);
+#define STARTS_WITH(text) (length >= sizeof(text) - 1 && !memcmp(start, text, sizeof(text) - 1))
+        if (STARTS_WITH("GPU: first frame presented")) {
+            [self endWait:@"first frame"];
+        } else if (STARTS_WITH(">>> Trocando") || STARTS_WITH("Game u")) {  // a switch; run.sh starts a game
+            if (!_waitStart) _waitStart = [NSDate date];
+        } else if (STARTS_WITH("First start of ")) {
+            _firstStart = YES;
+        }
+#undef STARTS_WITH
+        start = newline + 1;
+    }
+    [_line replaceBytesInRange:NSMakeRange(0, (NSUInteger)(start - (const char *)_line.bytes)) withBytes:NULL length:0];
+}
+
+- (void)endWait:(NSString *)reason {
+    if (_waitStart)
+        fprintf(stderr, "launcher: %s after %.1f s%s\n", reason.UTF8String, -_waitStart.timeIntervalSinceNow,
+                _panel ? "; panel closed" : "");
+    _waitStart = nil;
+    _firstStart = NO;
+    [_panel orderOut:nil];
+    _panel = nil;
 }
 
 - (void)startWatcher:(pid_t)group {
@@ -398,6 +537,8 @@ static void bringToFront(NSRunningApplication *app) {
     if (atomic_load(&ending)) return;
     gameGroup = 0;
     [_watch invalidate];
+    [_wait invalidate];
+    [self endWait:@"run.sh ended"];
     fprintf(stderr, "launcher: run.sh ended with exit code %d\n", code);
     // 0: the window was closed or the game quit. 130 and 143: someone interrupted or terminated it on purpose.
     if (code == 0 || code == 128 + SIGINT || code == 128 + SIGTERM) exit(0);
