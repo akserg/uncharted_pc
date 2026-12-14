@@ -102,9 +102,11 @@ reached the presenter line and ran at 60 fps with no `mvk-error`.
 ### Open points
 
 - The U3 crash at `0xd9d117` is neither reproduced nor shown fixed.
-- U3 jacket and satchel cloth are still skipped.
+- U3 cloth is still skipped: M7 round 12 retested all four solvers with the LDS barriers and none draws right.
 - Closed in M7 round 10 (`c4729bd`): thunk-based guest patches did not install on macOS (`near_image_memory` returned
   NULL outside Windows; Linux still does).
-- Wave-step LDS barriers are inactive on MoltenVK; `BB_LDS_BARRIERS=1` was not tried.
+- Closed in M7 round 11 (`d1e6d45`): the LDS barrier pass, wave-step barriers included, was inactive on MoltenVK. It is
+  now on by default there; it fixed the single-frame triangles in U3's desert. Round 12: it does not fix the skipped
+  cloth solvers or U2's black guns with `BB_U2_FAST=1`.
 - Upstream's pipeline cache probably has the same stale-key problem on other platforms; the fix here is macOS only.
 - The first start after this merge rebuilds the shader cache, so it stutters until the cache is warm again.

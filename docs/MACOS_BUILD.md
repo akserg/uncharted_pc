@@ -18,8 +18,7 @@ Requirements:
 Rosetta: Apple supports it fully through macOS 27; after that it is limited to older, unmaintained software.
 A native arm64 port would be a separate, later project.
 
-Tested on a MacBook Pro M4 Max, 48 GB, macOS 26. Only Uncharted 1 has been played far (from the start to the
-chapter "Showdown").
+Tested on a MacBook Pro M4 Max, 48 GB, macOS 26. No game has been finished; section 8 says how far each was played.
 
 ## 2. Game files
 
@@ -127,16 +126,16 @@ On macOS U3 starts with `BB_GPU_MERGE=0`: without it Drake's jacket bursts into 
 line says `(GPU_MERGE=0: macOS default)`.
 
 U3 on macOS also starts with `BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01` (the line ends with
-`(macOS default)`): four cloth solvers are not run, so the jackets, the awnings and young Nate's satchel stay whole but
-**do not move** (section 8). Set `BB_SKIP_SHADERS=` (empty) to run them and get the wrong rendering back, or your own
-list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per
-skipped shader.
+`(macOS default)`): four cloth solvers are not run, so the jackets and awnings stay whole but **do not move**, and
+young Nate's satchel sticks out at his side (section 8). Set `BB_SKIP_SHADERS=` (empty) to run them and get the
+wrong rendering back, or your own list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per skipped shader.
 
 **Compute shader barriers (all games).** On MoltenVK the port adds barriers to compute shaders that share memory inside a
 64-thread group, as on NVIDIA: Apple GPUs run such a group as two halves of 32. Without them Uncharted 3 drew dark
 triangles across the screen for single frames (desert chapter; `docs/macos/M7-u2-u3.md`, round 11).
 `BB_LDS_BARRIERS=0` turns them off, for tests; delete `user/cache` when you change it, cached shaders keep the old code.
 The first start of a build with this change rebuilds the shader cache.
+They do not fix the skipped U3 cloth solvers or U2's black guns with the fast settings (round 12).
 
 **U2 fast settings.** `BB_U2_FAST=1 BB_EXE=u2 ./run.sh` trades correct rendering for speed: GPU merge on,
 small-buffer read-backs and the scalar copy off, so **guns are drawn black** and what the settings above protect
@@ -213,24 +212,22 @@ once a second in `user/last_run.log`.
   synchronous encoding of heavy frames; no fix is known.
 - **Uncharted 1 speed with the scalar copy on:** `BB_SCALAR_COPY64_SYNC=2` (off by default on macOS, section 5)
   costs frame rate: in one measured scene (chapter 13) 51 fps on average instead of 60, with stretches at 41 fps.
-- **Uncharted 2 speed:** below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max the
-  train level (chapter "Locomotion") runs at about **33 fps** in the scene measured in round 2 of
-  `docs/macos/M7-u2-u3.md` (since upstream sync 1), and the Uncharted 2 test route averages about **49 fps** (round 10).
-  `BB_U2_FAST=1` (section 5) is still there: faster, but it draws guns black; its speed has not been measured since
-  the sync.
-- **Games:** Uncharted 1 is the only game played far (to "Showdown"). Uncharted 2 has not been tested through.
-  Uncharted 3 loads chapter 1 into gameplay (about 35 fps in the opening pub fight) and the Cartagena chapter
-  (about 14 fps in the square in the test setup, 33 fps in the owner's play), but **cloth and skinned meshes are
-  wrong**: meshes flash, and the game crashed twice after 12+ minutes on a job worker, in the game's heap free routine
-  (rounds 5 to 7, `docs/macos/M7-u2-u3.md`; round 7 showed from the owner's log that a read-back overwrote the header
-  of the block after the freed one with NaN, but not why the GPU copy held NaN there; round 8 found no header-reaching download in 4241 more logged downloads, so the cause is still open; not fixed, the crash not reproduced here). Since
-  round 9 macOS skips the four cloth solvers by default (`BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01`):
-  **cloth on the jackets (Drake, Sully), the awnings and young Nate's satchel is static** (whole, but it does not
-  move; the satchel hangs at Nate's side instead of floating). The satchel solver `1c957b01` also fills heap buffers
-  with NaN, so the crash may be rarer, but it **may still occur after about 12 minutes**; to capture it, play with
-  the round-7 watch variables (`BB_WATCH_DOWNLOAD=7110000000,1000000`, section 3 of round 6 and round 7 of the
-  spec) and send `user/last_run.log`. A caller's `BB_SKIP_SHADERS` wins and an empty value turns the skip off.
-  Not playable to the end.
+- **Uncharted 2 speed:** below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max, averaged
+  over recorded routes: about **29 fps** in the train level (chapter "Locomotion") and **49 fps** in the war temple
+  (round 12). `BB_U2_FAST=1` (section 5) gives 37 and 56 fps there, but still draws guns black.
+- **Uncharted 3 cloth is static.** macOS skips four cloth solvers
+  (`BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01`), retested in round 12 with the compute barriers: without
+  the skip the awnings burst into flying sheets, Drake's and Sully's jackets lose their lower part, and `1c957b01`
+  writes NaN into the game's heap. With it, jackets and awnings are whole but do not move, and young Nate's satchel
+  sticks out at his side. A caller's `BB_SKIP_SHADERS` wins and an empty value turns the skip off.
+- **Uncharted 3 crash:** two crashes after 12 minutes or more of play, on a job worker in the game's heap free
+  routine (rounds 5 to 8 of `docs/macos/M7-u2-u3.md`). Both were before all four cloth solvers were skipped. The
+  cause is not found and it has not been reproduced since, so it **may still occur**. To capture it, play with
+  `BB_WATCH_DOWNLOAD=7110000000,1000000` and send `user/last_run.log`.
+- **Uncharted 3 triangles:** the dark triangles that flashed across the screen for single frames (desert chapter)
+  are fixed (round 11). Other meshes may still flash.
+- **Games:** Uncharted 1 has been played from the start to "Showdown". Uncharted 2 has not been tested through.
+  Uncharted 3 has been played into chapter 18; it has not been finished.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.
 - **Memory:** 24 GB or more; 16 GB has not been tested and is likely too little (about 13 GB in gameplay, about
   11.4 GB peak in the U1 benchmark). At the START menu the game uses about 7 GB.

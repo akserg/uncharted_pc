@@ -80,16 +80,19 @@ CONTROLS
   captures the mouse.
 
 KNOWN LIMITS
-  - Only Uncharted 1 has been played far. Uncharted 2 has not been tested
-    through, and Uncharted 3 is not playable to the end.
-  - Uncharted 2 is slower than 60 fps: on an M4 Max about 33 fps in the train
-    level and about 49 fps on average over the test route. Started from
-    Terminal, BB_U2_FAST=1 is faster, but guns are drawn black and crashes
-    after checkpoints and in cutscenes can come back.
-  - Uncharted 3: cloth (jackets, awnings, young Nate's satchel) is static, and
-    some meshes flash.
+  - No game has been finished. Uncharted 1 has been played to "Showdown" and
+    Uncharted 3 into chapter 18; Uncharted 2 has not been tested through.
+  - Uncharted 2 is slower than 60 fps: on an M4 Max about 29 fps in the train
+    level and about 49 fps in the war temple. Started from Terminal,
+    BB_U2_FAST=1 is faster, but guns are drawn black and crashes after
+    checkpoints and in cutscenes can come back.
+  - Uncharted 3: cloth (jackets, awnings) is static and young Nate's satchel
+    sticks out at his side. The dark triangles in the desert are fixed; other
+    meshes may still flash.
   - Uncharted 3 can crash occasionally, seen after 12 minutes or more of play.
-  - Short hitches in all games. No FSR 4, DLSS or XeSS.
+    The cause is not found.
+  - Short hitches in all games. The first start after updating rebuilds the
+    shader cache, with more of them. No FSR 4, DLSS or XeSS.
 
 SOURCE CODE AND LICENSES
   https://github.com/akserg/uncharted_pc (branch macos). License texts of the

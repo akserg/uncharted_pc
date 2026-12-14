@@ -65,15 +65,18 @@ are not affected. The full key table is in `README-macOS.txt`.
 
 ### Known limits
 
-- **Uncharted 2 is slower than 60 fps**: on an M4 Max about 33 fps in the heaviest measured scene (the train level)
-  and about 49 fps on average over the test route. Started from Terminal, `BB_U2_FAST=1` is faster but draws guns
-  black, and crashes after checkpoints and in cutscenes can come back. Uncharted 2 has not been played through.
-- **Uncharted 3: cloth is static.** Jackets (Drake, Sully), awnings and young Nate's satchel do not move. The dark
-  triangles that flashed across the screen for single frames (seen in the desert chapter) are fixed; other meshes may
-  still flash. Uncharted 3 is not playable to the end.
-- **Uncharted 3 can crash, rarely**: seen after 12 minutes or more of play. The cause is not found.
+- **Uncharted 2 is slower than 60 fps**: on an M4 Max about 29 fps in the heaviest measured scene (the train level)
+  and about 49 fps in another (the war temple). Started from Terminal, `BB_U2_FAST=1` is faster (37 and 56 fps) but
+  draws guns black, and crashes after checkpoints and in cutscenes can come back. Uncharted 2 has not been played
+  through.
+- **Uncharted 3: cloth is static.** Jackets (Drake, Sully) and awnings do not move, and young Nate's satchel sticks
+  out at his side. The dark triangles that flashed across the screen for single frames (seen in the desert chapter)
+  are fixed; other meshes may still flash. Uncharted 3 has been played into chapter 18, not finished.
+- **Uncharted 3 can crash, rarely**: seen twice after 12 minutes or more of play. The cause is not found and the
+  crash is not known to be fixed.
 - **Short freezes** when a new scene or effect appears, in all games, and more of them on the first runs while the
-  shader cache fills. Uncharted 1 runs at a steady 60 fps on an M4 Max apart from these.
+  shader cache fills. The first start after updating from an earlier build rebuilds that cache. Uncharted 1 runs at a
+  steady 60 fps on an M4 Max apart from these.
 - **The Dock shows the running game as `bb-probe`** with a generic icon, not as Uncharted Collection.
 - No FSR 4, DLSS or XeSS upscalers.
 - Rosetta 2 is fully supported by Apple through macOS 27; after that this build may stop working until there is a
