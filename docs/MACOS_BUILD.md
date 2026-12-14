@@ -132,6 +132,12 @@ U3 on macOS also starts with `BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b0
 list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per
 skipped shader.
 
+**Compute shader barriers (all games).** On MoltenVK the port adds barriers to compute shaders that share memory inside a
+64-thread group, as on NVIDIA: Apple GPUs run such a group as two halves of 32. Without them Uncharted 3 drew dark
+triangles across the screen for single frames (desert chapter; `docs/macos/M7-u2-u3.md`, round 11).
+`BB_LDS_BARRIERS=0` turns them off, for tests; delete `user/cache` when you change it, cached shaders keep the old code.
+The first start of a build with this change rebuilds the shader cache.
+
 **U2 fast settings.** `BB_U2_FAST=1 BB_EXE=u2 ./run.sh` trades correct rendering for speed: GPU merge on,
 small-buffer read-backs and the scalar copy off, so **guns are drawn black** and what the settings above protect
 against (grenade, vehicle and convoy results, crashes after checkpoints and in cutscenes) can come back. Aiming

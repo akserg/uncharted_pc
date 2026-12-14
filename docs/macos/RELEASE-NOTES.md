@@ -68,8 +68,9 @@ are not affected. The full key table is in `README-macOS.txt`.
 - **Uncharted 2 is slower than 60 fps**: on an M4 Max about 33 fps in the heaviest measured scene (the train level)
   and about 49 fps on average over the test route. Started from Terminal, `BB_U2_FAST=1` is faster but draws guns
   black, and crashes after checkpoints and in cutscenes can come back. Uncharted 2 has not been played through.
-- **Uncharted 3: cloth is static.** Jackets (Drake, Sully), awnings and young Nate's satchel do not move; some meshes
-  flash. Uncharted 3 is not playable to the end.
+- **Uncharted 3: cloth is static.** Jackets (Drake, Sully), awnings and young Nate's satchel do not move. The dark
+  triangles that flashed across the screen for single frames (seen in the desert chapter) are fixed; other meshes may
+  still flash. Uncharted 3 is not playable to the end.
 - **Uncharted 3 can crash, rarely**: seen after 12 minutes or more of play. The cause is not found.
 - **Short freezes** when a new scene or effect appears, in all games, and more of them on the first runs while the
   shader cache fills. Uncharted 1 runs at a steady 60 fps on an M4 Max apart from these.
