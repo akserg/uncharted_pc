@@ -355,8 +355,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             if (const char* env = std::getenv("BB_LDS_BARRIERS")) {
                 return env[0] == '1';
             }
+            // MoltenVK: Apple GPUs run 32-lane subgroups, so the two halves of a 64-thread group raced
+            // through shared memory (U3 bone solver 2e248c12: its bone matrices jumped for one
+            // frame, a dark triangle across the screen in the desert chapter).
             return instance.GetDriverID() == vk::DriverId::eNvidiaProprietary ||
-                   instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp;
+                   instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp ||
+                   instance.GetDriverID() == vk::DriverId::eMoltenvk;
         }(),
         .shared_views_do_not_alias = instance.GetDriverID() == vk::DriverId::eMoltenvk,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,

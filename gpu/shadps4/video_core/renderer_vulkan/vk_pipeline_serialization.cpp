@@ -34,8 +34,9 @@ namespace Serialization {
 // 10-13 for these changes on an older base: 14 keeps their caches apart. 15: bounded V_MOVREL
 // windows (MovRelWindow, U2 tiled lighting).
 #ifdef __APPLE__
-// bbport macOS: LDS without aliased views (shared_single_u32), bit 5.
-static constexpr u32 PlatformShaderBits = 1u << 5;
+// bbport macOS: LDS without aliased views (shared_single_u32), bit 5; LDS barriers on MoltenVK
+// (needs_lds_barriers), bit 31.
+static constexpr u32 PlatformShaderBits = (1u << 5) | (1u << 31);
 #else
 static constexpr u32 PlatformShaderBits = 0u;
 #endif
