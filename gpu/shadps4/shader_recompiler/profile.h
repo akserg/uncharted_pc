@@ -58,6 +58,9 @@ struct Profile {
     /// u32 array, with 64-bit accesses split in two (EmitContext::shared_single_u32).
     bool shared_views_do_not_alias{};
     bool needs_buffer_offsets{};
+    /// bbport: no robustBufferAccess2 (MoltenVK): compute shaders check their buffer accesses
+    /// against the bound sizes, which follow the flattened user data in its buffer.
+    bool emulate_buffer_bounds{};
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};
     bool supports_shader_stencil_export{};

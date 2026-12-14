@@ -209,6 +209,23 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
         });
         LOG_ERROR(Render, "Enabling DMA for shader {:#x}", info.pgm_hash);
     }
+
+    // bbport: the flattened user data buffer also carries the buffer sizes for the range checks
+    // (profile.emulate_buffer_bounds), so a shader with guest buffers gets one.
+    if (profile.emulate_buffer_bounds && info.hw_stage == HwStage::Compute &&
+        std::ranges::any_of(info.buffers, [](const auto& b) { return !b.IsSpecial(); })) {
+        const auto flatbuf = std::ranges::find(info.buffers, BufferType::Flatbuf,
+                                               &BufferResource::buffer_type);
+        if (flatbuf != info.buffers.end()) {
+            flatbuf->used_types |= IR::Type::U32;
+        } else {
+            info.buffers.push_back({
+                .used_types = IR::Type::U32,
+                .buffer_type = BufferType::Flatbuf,
+                .is_formatted = true, // BufferResource::IsBoundsOnly
+            });
+        }
+    }
 }
 
 } // namespace Shader::Optimization

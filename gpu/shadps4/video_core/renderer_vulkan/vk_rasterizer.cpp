@@ -14,6 +14,7 @@
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "bbport_toggles.h"
+#include "bbport_cs_capture.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "core/debug_state.h"
@@ -700,6 +701,30 @@ bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
     return false;
 }
 
+// bbport: compute shaders that check their buffer accesses (Instance::NeedsBufferBoundsChecks)
+// read the bound size of buffer i, in bytes, after the flattened user data
+// (EmitContext::DefineBufferLimits).
+bool Rasterizer::BoundsChecked(const Shader::Info& stage) const {
+    return stage.sw_stage == Shader::SwStage::Compute && instance.NeedsBufferBoundsChecks();
+}
+
+void Rasterizer::FlatbufWithSizes(const Shader::Info& stage, const PreparedStage* prepared,
+                                  std::span<const u32> flat,
+                                  boost::container::small_vector<u32, 128>& data) const {
+    const u32 base = stage.srt_info.flattened_bufsize_dw;
+    data.resize(base + stage.buffers.size(), 0u);
+    std::copy_n(flat.begin(), std::min<size_t>(flat.size(), base), data.begin());
+    for (u32 i = 0; i < stage.buffers.size(); ++i) {
+        if (stage.buffers[i].IsSpecial()) {
+            continue;
+        }
+        const auto sharp = prepared ? prepared->buffer_sharps[i] : stage.buffers[i].GetSharp(stage);
+        data[base + i] = sharp.base_address && sharp.GetSize()
+                             ? u32(memory->ClampRangeSize(sharp.base_address, sharp.GetSize()))
+                             : 0;
+    }
+}
+
 void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDraw* prepared,
                            boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out) {
     const PreparedStage* prepared_stage = nullptr;
@@ -734,8 +759,14 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
         if (desc.IsSpecial()) {
             if (desc.buffer_type == Shader::BufferType::Flatbuf &&
                 !stage.flattened_ud_buf.empty()) {
-                copy(index, stage.flattened_ud_buf.data(), 0,
-                     stage.flattened_ud_buf.size() * sizeof(u32));
+                if (BoundsChecked(stage)) {
+                    boost::container::small_vector<u32, 128> data;
+                    FlatbufWithSizes(stage, prepared_stage, stage.flattened_ud_buf, data);
+                    copy(index, data.data(), 0, data.size() * sizeof(u32));
+                } else {
+                    copy(index, stage.flattened_ud_buf.data(), 0,
+                         stage.flattened_ud_buf.size() * sizeof(u32));
+                }
             }
             continue;
         }
@@ -2217,7 +2248,7 @@ struct ChainScope {
 } // namespace
 
 bool Rasterizer::NoteCopy64Readback(const Shader::Info& stage) {
-    if (stage.pgm_hash != Copy64ShaderHash || !Copy64EopReadback() || stage.buffers.size() != 2) {
+    if (stage.pgm_hash != Copy64ShaderHash || !Copy64EopReadback() || stage.NumShaderBuffers() != 2) {
         return false;
     }
     const auto ud = stage.UserData();
@@ -2314,7 +2345,7 @@ bool Rasterizer::BeginAsyncChain(const Shader::Info& cs, VAddr extra, u64 extra_
     // ChainScope), so the chain's first dispatch finds its input on the chain queue.
     const auto feeds_chain = [&] {
         if (!ChainFeedCopyOn() || u32(cs.pgm_hash) != u32(Copy64ShaderHash) ||
-            cs.buffers.size() != 2 || scheduler.ChainOpen() || !scheduler.ChainAvailable() ||
+            cs.NumShaderBuffers() != 2 || scheduler.ChainOpen() || !scheduler.ChainAvailable() ||
             BbToggle::Disabled2(BbToggle::AsyncChain)) {
             return false;
         }
@@ -2576,6 +2607,32 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
     scheduler.EndRendering();
     mark();
+    // bbport diagnosis (BB_CS_CAPTURE): the inputs, copied before the dispatch.
+    std::shared_ptr<BbCsCapture::Capture> capture;
+    if (u32 index; BbCsCapture::Wanted(u32(cs.pgm_hash), index) && cs.images.empty() &&
+                   set_writes.size() == cs.buffers.size()) {
+        std::vector<BbCsCapture::Binding> bindings;
+        for (u32 i = 0; i < cs.buffers.size(); ++i) {
+            const auto& desc = cs.buffers[i];
+            const vk::DescriptorBufferInfo& info = *set_writes[i].pBufferInfo;
+            u64 guest = 0, buffer_size = 0;
+            if (!desc.IsSpecial()) {
+                guest = desc.GetSharp(cs).base_address;
+                for (const auto& bound : bound_buffers) {
+                    if (bound.buffer->Handle() == info.buffer &&
+                        bound.buffer != &buffer_cache.GetStreamBuffer()) {
+                        buffer_size = bound.buffer->SizeBytes();
+                        break;
+                    }
+                }
+            }
+            bindings.push_back({set_writes[i].dstBinding, VkBuffer(info.buffer), info.offset,
+                                info.range == VK_WHOLE_SIZE ? 16 : info.range,
+                                buffer_size, guest, desc.is_written});
+        }
+        capture = BbCsCapture::Begin(instance, scheduler, u32(cs.pgm_hash), index,
+                                     std::move(bindings));
+    }
     pipeline->BindResources(set_writes, push_data);
 
     const vk::Pipeline handle = pipeline->Handle();
@@ -2623,6 +2680,9 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
             cmdbuf.pipelineBarrier2(dependency);
         }
     });
+    if (capture) {
+        BbCsCapture::End(capture, scheduler, &push_data, sizeof(push_data), dim_x, dim_y, dim_z);
+    }
     DebugState.IncDispatch();
 
     ResetBindings(true);
@@ -3317,7 +3377,7 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     // Ensure shader only has 2 bound buffers
     const auto& cs_pgm = CsRegs();
     const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (cs_pgm.num_thread_x.full != 64 || info.buffers.size() != 2 || !info.images.empty()) {
+    if (cs_pgm.num_thread_x.full != 64 || info.NumShaderBuffers() != 2 || !info.images.empty()) {
         return false;
     }
 
@@ -3370,7 +3430,7 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     // Ensure shader only has 2 bound buffers
     const auto& cs_pgm = CsRegs();
     const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (cs_pgm.num_thread_x.full != 64 || info.buffers.size() != 2 || !info.images.empty()) {
+    if (cs_pgm.num_thread_x.full != 64 || info.NumShaderBuffers() != 2 || !info.images.empty()) {
         return false;
     }
 
@@ -3560,13 +3620,20 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 needs_barrier |= runtime.IsBufferAccessed(gds_buf, 0, gds_buf->SizeBytes());
             } else if (desc.buffer_type == Shader::BufferType::Flatbuf) {
                 auto& vk_buffer = buffer_cache.GetStreamBuffer();
-                const u32 ubo_size = stage.FlatUserData().size() * sizeof(u32);
+                u32 ubo_size = stage.FlatUserData().size() * sizeof(u32);
                 if (FrameCapture::Active()) {
                     FrameCapture::Buffer(stage.pgm_hash, binding.buffer, 0,
                                          stage.FlatUserData().data(), ubo_size);
                 }
-                const u64 offset =
-                    vk_buffer.Copy(stage.FlatUserData().data(), ubo_size, alignment);
+                u64 offset;
+                if (BoundsChecked(stage)) {
+                    boost::container::small_vector<u32, 128> data;
+                    FlatbufWithSizes(stage, prepared, stage.FlatUserData(), data);
+                    ubo_size = data.size() * sizeof(u32);
+                    offset = vk_buffer.Copy(data.data(), ubo_size, alignment);
+                } else {
+                    offset = vk_buffer.Copy(stage.FlatUserData().data(), ubo_size, alignment);
+                }
                 buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
             } else if (desc.buffer_type == Shader::BufferType::ClipPlanes) {
                 // Permutations compiled without enabled planes never read the buffer, so the

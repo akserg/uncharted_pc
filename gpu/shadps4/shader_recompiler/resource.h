@@ -88,6 +88,12 @@ struct BufferResource {
         return buffer_type != BufferType::Guest;
     }
 
+    /// bbport: a flattened user data buffer the shader got only for its range checks
+    /// (Profile::emulate_buffer_bounds), marked with is_formatted (no meaning for this type).
+    bool IsBoundsOnly() const noexcept {
+        return buffer_type == BufferType::Flatbuf && is_formatted;
+    }
+
     constexpr AmdGpu::Buffer GetSharp(const auto& info) const noexcept {
         AmdGpu::Buffer buffer;
         if (!sharp_fetch.Fetch(info.FlatUserData().data(), &buffer)) {

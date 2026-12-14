@@ -287,6 +287,10 @@ private:
     const AmdGpu::ComputeProgram& CsRegs() const;
     static void RunDrawPacket(void* rasterizer, const u8* packet, u32 size);
     struct RingBinding;
+    bool BoundsChecked(const Shader::Info& stage) const;
+    void FlatbufWithSizes(const Shader::Info& stage, const PreparedStage* prepared,
+                          std::span<const u32> flat,
+                          boost::container::small_vector<u32, 128>& data) const;
     void CollectRingBindings(const Shader::Info& stage, const PreparedDraw* prepared,
                              boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out);
     void PrintPipeStats();

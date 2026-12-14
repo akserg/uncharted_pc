@@ -72,6 +72,15 @@ public:
         return null_descriptor;
     }
 
+    /// bbport: the driver has no robustBufferAccess2 (MoltenVK; asserted present elsewhere), so
+    /// compute shaders check their buffer accesses themselves: PS4 reads 0 and drops writes
+    /// outside a V#, and U3's cloth solvers rely on it. BB_BUFFER_BOUNDS=0/1 overrides
+    /// (diagnosis; cached SPIR-V does not record it).
+    bool NeedsBufferBoundsChecks() const {
+        static const char* env = std::getenv("BB_BUFFER_BOUNDS");
+        return env ? env[0] == '1' : !robust_buffer_access;
+    }
+
     /// Largest VkBuffer the driver allows (2 GiB on AMD's Windows driver).
     u64 GetMaxBufferSize() const {
         return vk13_props.maxBufferSize;
@@ -601,6 +610,7 @@ private:
     vk::PhysicalDevicePushDescriptorPropertiesKHR push_descriptor_props;
     vk::PhysicalDeviceFeatures features;
     bool null_descriptor{true};
+    bool robust_buffer_access{true};
     vk::PhysicalDeviceVulkan12Features vk12_features;
     vk::PhysicalDeviceVulkan13Features vk13_features;
     vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic_state_3_features;

@@ -248,7 +248,7 @@ static constexpr u64 SCALAR_COPY64_SHADER_HASH = 0x6a6422a9;  // 64 dwords per w
 
 static bool ExecuteScalarCopyHLE(const Shader::Info& info, const AmdGpu::ComputeProgram& cs_program,
                                  Rasterizer& rasterizer, u64 group_size) {
-    if (info.buffers.size() != 2 || BbToggle::Disabled(BbToggle::MultiCopyShader)) {
+    if (info.NumShaderBuffers() != 2 || BbToggle::Disabled(BbToggle::MultiCopyShader)) {
         return false;
     }
     const auto ud = info.UserData();

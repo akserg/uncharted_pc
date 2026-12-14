@@ -35,8 +35,8 @@ namespace Serialization {
 // windows (MovRelWindow, U2 tiled lighting).
 #ifdef __APPLE__
 // bbport macOS: LDS without aliased views (shared_single_u32), bit 5; LDS barriers on MoltenVK
-// (needs_lds_barriers), bit 31.
-static constexpr u32 PlatformShaderBits = (1u << 5) | (1u << 31);
+// (needs_lds_barriers), bit 31; buffer range checks in compute shaders (emulate_buffer_bounds), bit 30.
+static constexpr u32 PlatformShaderBits = (1u << 5) | (1u << 30) | (1u << 31);
 #else
 static constexpr u32 PlatformShaderBits = 0u;
 #endif

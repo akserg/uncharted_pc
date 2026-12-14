@@ -445,21 +445,63 @@ void EmitSetPatch(EmitContext& ctx, IR::Patch patch, Id value) {
     ctx.OpStore(pointer, value);
 }
 
+/// bbport: the element at `index` (before the binding's offset) lies inside the bound range.
+/// Invalid without range checks (Profile::emulate_buffer_bounds).
+static Id InRange(EmitContext& ctx, u32 handle, PointerSize size, Id index) {
+    const Id limit = ctx.buffers[handle].Limit(size);
+    return Sirit::ValidId(limit) ? ctx.OpULessThan(ctx.U1[1], index, limit) : Id{};
+}
+
+/// One element load; 0 outside the range, as on GCN (and with robustBufferAccess2).
+static Id LoadElement(EmitContext& ctx, u32 handle, PointerType alias, PointerSize size, Id type,
+                      Id member, Id index) {
+    const auto& spv_buffer = ctx.buffers[handle];
+    const Id in_range = InRange(ctx, handle, size, index);
+    if (const Id offset = spv_buffer.Offset(size); Sirit::ValidId(offset)) {
+        index = ctx.OpIAdd(ctx.U32[1], index, offset);
+    }
+    if (Sirit::ValidId(in_range)) {
+        index = ctx.OpSelect(ctx.U32[1], in_range, index, ctx.u32_zero_value);
+    }
+    const auto [id, pointer_type] = spv_buffer.Alias(alias);
+    const Id value = ctx.OpLoad(type, ctx.OpAccessChain(pointer_type, id, member, index));
+    return Sirit::ValidId(in_range) ? ctx.OpSelect(type, in_range, value, ctx.ConstantNull(type))
+                                    : value;
+}
+
+/// One element store; dropped outside the range.
+static void StoreElement(EmitContext& ctx, u32 handle, PointerType alias, PointerSize size,
+                         Id member, Id index, Id value) {
+    const auto& spv_buffer = ctx.buffers[handle];
+    const Id in_range = InRange(ctx, handle, size, index);
+    if (const Id offset = spv_buffer.Offset(size); Sirit::ValidId(offset)) {
+        index = ctx.OpIAdd(ctx.U32[1], index, offset);
+    }
+    const auto [id, pointer_type] = spv_buffer.Alias(alias);
+    Id merge{};
+    if (Sirit::ValidId(in_range)) {
+        const Id store = ctx.OpLabel();
+        merge = ctx.OpLabel();
+        ctx.OpSelectionMerge(merge, spv::SelectionControlMask::MaskNone);
+        ctx.OpBranchConditional(in_range, store, merge);
+        ctx.AddLabel(store);
+    }
+    ctx.OpStore(ctx.OpAccessChain(pointer_type, id, member, index), value);
+    if (Sirit::ValidId(merge)) {
+        ctx.OpBranch(merge);
+        ctx.AddLabel(merge);
+    }
+}
+
 template <u32 N, PointerType alias>
 static Id EmitLoadBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
     const auto& data_types = alias == PointerType::U32 ? ctx.U32 : ctx.F32;
-    const auto [id, pointer_type] = spv_buffer.Alias(alias);
 
     boost::container::static_vector<Id, N> ids;
     for (u32 i = 0; i < N; i++) {
         const Id index_i = i == 0 ? address : ctx.OpIAdd(ctx.U32[1], address, ctx.ConstU32(i));
-        const Id ptr_i = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index_i);
-        const Id result_i = ctx.OpLoad(data_types[1], ptr_i);
-        ids.push_back(result_i);
+        ids.push_back(LoadElement(ctx, handle, alias, PointerSize::B32, data_types[1],
+                                  ctx.u32_zero_value, index_i));
     }
 
     const Id result = N == 1 ? ids[0] : ctx.OpCompositeConstruct(data_types[N], ids);
@@ -467,25 +509,13 @@ static Id EmitLoadBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, Id a
 }
 
 Id EmitLoadBufferU8(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B8); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U8);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
-    const Id result{ctx.OpLoad(ctx.U8, ptr)};
-    return result;
+    return LoadElement(ctx, handle, PointerType::U8, PointerSize::B8, ctx.U8, ctx.u32_zero_value,
+                       address);
 }
 
 Id EmitLoadBufferU16(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B16); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U16);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
-    const Id result{ctx.OpLoad(ctx.U16, ptr)};
-    return result;
+    return LoadElement(ctx, handle, PointerType::U16, PointerSize::B16, ctx.U16, ctx.u32_zero_value,
+                       address);
 }
 
 Id EmitLoadBufferU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
@@ -505,14 +535,8 @@ Id EmitLoadBufferU32x4(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address)
 }
 
 Id EmitLoadBufferU64(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B64); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U64);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u64_zero_value, address)};
-    const Id result{ctx.OpLoad(ctx.U64, ptr)};
-    return result;
+    return LoadElement(ctx, handle, PointerType::U64, PointerSize::B64, ctx.U64,
+                       ctx.u64_zero_value, address);
 }
 
 Id EmitLoadBufferF32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
@@ -538,39 +562,22 @@ Id EmitLoadBufferFormatF32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id addr
 template <u32 N, PointerType alias>
 static void EmitStoreBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address,
                                  Id value) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
     const auto& data_types = alias == PointerType::U32 ? ctx.U32 : ctx.F32;
-    const auto [id, pointer_type] = spv_buffer.Alias(alias);
 
     for (u32 i = 0; i < N; i++) {
         const Id index_i = i == 0 ? address : ctx.OpIAdd(ctx.U32[1], address, ctx.ConstU32(i));
-        const Id ptr_i = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index_i);
         const Id value_i = N == 1 ? value : ctx.OpCompositeExtract(data_types[1], value, i);
-        ctx.OpStore(ptr_i, value_i);
+        StoreElement(ctx, handle, alias, PointerSize::B32, ctx.u32_zero_value, index_i, value_i);
     }
 }
 
 void EmitStoreBufferU8(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id value) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B8); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U8);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
-    ctx.OpStore(ptr, value);
+    StoreElement(ctx, handle, PointerType::U8, PointerSize::B8, ctx.u32_zero_value, address, value);
 }
 
 void EmitStoreBufferU16(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id value) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B16); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U16);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
-    ctx.OpStore(ptr, value);
+    StoreElement(ctx, handle, PointerType::U16, PointerSize::B16, ctx.u32_zero_value, address,
+                 value);
 }
 
 void EmitStoreBufferU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value) {
@@ -590,13 +597,8 @@ void EmitStoreBufferU32x4(EmitContext& ctx, IR::Inst* inst, u32 handle, Id addre
 }
 
 void EmitStoreBufferU64(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id value) {
-    const auto& spv_buffer = ctx.buffers[handle];
-    if (const Id offset = spv_buffer.Offset(PointerSize::B64); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U64);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u64_zero_value, address)};
-    ctx.OpStore(ptr, value);
+    StoreElement(ctx, handle, PointerType::U64, PointerSize::B64, ctx.u64_zero_value, address,
+                 value);
 }
 
 void EmitStoreBufferF32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value) {

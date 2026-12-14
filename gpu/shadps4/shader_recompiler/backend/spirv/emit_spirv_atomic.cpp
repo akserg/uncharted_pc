@@ -70,55 +70,80 @@ Id SharedAtomicU64CmpSwap(EmitContext& ctx, Id offset, Id value, Id cmp_value) {
                                        cmp_value);
 }
 
+/// bbport: an atomic outside the bound range is not done and returns 0
+/// (Profile::emulate_buffer_bounds).
+template <typename Func>
+static Id CheckedAtomic(EmitContext& ctx, const EmitContext::BufferDefinition& buffer,
+                        PointerSize size, Id index, Id type, Func&& atomic) {
+    const Id limit = buffer.Limit(size);
+    Id address = index;
+    if (const Id offset = buffer.Offset(size); Sirit::ValidId(offset)) {
+        address = ctx.OpIAdd(ctx.U32[1], address, offset);
+    }
+    if (!Sirit::ValidId(limit)) {
+        return atomic(address);
+    }
+    const Id in_range = ctx.OpULessThan(ctx.U1[1], index, limit);
+    const Id skip = ctx.last_label;
+    const Id run = ctx.OpLabel();
+    const Id merge = ctx.OpLabel();
+    ctx.OpSelectionMerge(merge, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(in_range, run, merge);
+    ctx.AddLabel(run);
+    const Id result = atomic(address);
+    ctx.OpBranch(merge);
+    ctx.AddLabel(merge);
+    return ctx.OpPhi(type, result, run, ctx.ConstantNull(type), skip);
+}
+
 template <bool is_float = false>
 Id BufferAtomicU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value,
                    Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
     const auto& buffer = ctx.buffers[handle];
     const Id type = is_float ? ctx.F32[1] : ctx.U32[1];
-    if (const Id offset = buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = buffer.Alias(is_float ? PointerType::F32 : PointerType::U32);
-    const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address);
-    const auto [scope, semantics]{AtomicArgs(ctx)};
-    return (ctx.*atomic_func)(type, ptr, scope, semantics, value);
+    return CheckedAtomic(ctx, buffer, PointerSize::B32, address, type, [&](Id index) {
+        const auto [id, pointer_type] = buffer.Alias(is_float ? PointerType::F32 : PointerType::U32);
+        const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index);
+        const auto [scope, semantics]{AtomicArgs(ctx)};
+        return (ctx.*atomic_func)(type, ptr, scope, semantics, value);
+    });
 }
 
 Id BufferAtomicU32IncDec(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address,
                          Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id)) {
     const auto& buffer = ctx.buffers[handle];
-    if (const Id offset = buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = buffer.Alias(PointerType::U32);
-    const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address);
-    const auto [scope, semantics]{AtomicArgs(ctx)};
-    return (ctx.*atomic_func)(ctx.U32[1], ptr, scope, semantics);
+    const Id type = ctx.U32[1];
+    return CheckedAtomic(ctx, buffer, PointerSize::B32, address, type, [&](Id index) {
+        const auto [id, pointer_type] = buffer.Alias(PointerType::U32);
+        const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index);
+        const auto [scope, semantics]{AtomicArgs(ctx)};
+        return (ctx.*atomic_func)(type, ptr, scope, semantics);
+    });
 }
 
 Id BufferAtomicU32CmpSwap(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value,
                           Id cmp_value,
                           Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id, Id, Id)) {
     const auto& buffer = ctx.buffers[handle];
-    if (const Id offset = buffer.Offset(PointerSize::B32); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = buffer.Alias(PointerType::U32);
-    const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address);
-    const auto [scope, semantics]{AtomicArgs(ctx)};
-    return (ctx.*atomic_func)(ctx.U32[1], ptr, scope, semantics, semantics, value, cmp_value);
+    const Id type = ctx.U32[1];
+    return CheckedAtomic(ctx, buffer, PointerSize::B32, address, type, [&](Id index) {
+        const auto [id, pointer_type] = buffer.Alias(PointerType::U32);
+        const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index);
+        const auto [scope, semantics]{AtomicArgs(ctx)};
+        return (ctx.*atomic_func)(type, ptr, scope, semantics, semantics, value, cmp_value);
+    });
 }
 
 Id BufferAtomicU64(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value,
                    Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
     const auto& buffer = ctx.buffers[handle];
-    if (const Id offset = buffer.Offset(PointerSize::B64); Sirit::ValidId(offset)) {
-        address = ctx.OpIAdd(ctx.U32[1], address, offset);
-    }
-    const auto [id, pointer_type] = buffer.Alias(PointerType::U64);
-    const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address);
-    const auto [scope, semantics]{AtomicArgs(ctx)};
-    return (ctx.*atomic_func)(ctx.U64, ptr, scope, semantics, value);
+    const Id type = ctx.U64;
+    return CheckedAtomic(ctx, buffer, PointerSize::B64, address, type, [&](Id index) {
+        const auto [id, pointer_type] = buffer.Alias(PointerType::U64);
+        const Id ptr = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index);
+        const auto [scope, semantics]{AtomicArgs(ctx)};
+        return (ctx.*atomic_func)(type, ptr, scope, semantics, value);
+    });
 }
 
 Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value,

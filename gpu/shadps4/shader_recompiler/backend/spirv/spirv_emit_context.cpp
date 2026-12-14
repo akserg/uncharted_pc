@@ -232,7 +232,40 @@ Id EmitContext::GetBufferSize(const u32 sharp_idx) {
     return OpSelect(U32[1], stride_zero, num_records, stride_size);
 }
 
+// bbport: the sizes in bytes of the bound ranges are dwords flattened_bufsize_dw + i of the
+// flattened user data buffer (Rasterizer::BindBuffers), i the buffer's index.
+void EmitContext::DefineBufferLimits() {
+    if (!profile.emulate_buffer_bounds || hw_stage != HwStage::Compute) {
+        return;
+    }
+    for (u32 i = 0; i < buffers.size(); i++) {
+        auto& buffer = buffers[i];
+        const auto& desc = info.buffers[i];
+        if (buffer.buffer_type != BufferType::Guest) {
+            continue;
+        }
+        const auto [id, pointer_type] = buffers[flatbuf_index].Alias(PointerType::U32);
+        const Id size{OpLoad(U32[1], OpAccessChain(pointer_type, id, u32_zero_value,
+                                                   ConstU32(info.srt_info.flattened_bufsize_dw + i)))};
+        const auto elements = [&](u32 shift, u32 round) {
+            return OpShiftRightLogical(U32[1], OpIAdd(U32[1], size, ConstU32(round)),
+                                       ConstU32(shift));
+        };
+        buffer.Limit(PointerSize::B8) = size;
+        if (True(desc.used_types & IR::Type::U16)) {
+            buffer.Limit(PointerSize::B16) = elements(1, 1);
+        }
+        if (True(desc.used_types & (IR::Type::U32 | IR::Type::F32))) {
+            buffer.Limit(PointerSize::B32) = elements(2, 3);
+        }
+        if (True(desc.used_types & IR::Type::U64)) {
+            buffer.Limit(PointerSize::B64) = elements(3, 0);
+        }
+    }
+}
+
 void EmitContext::DefineBufferProperties() {
+    DefineBufferLimits();
     if (!profile.needs_buffer_offsets) {
         return;
     }

@@ -1465,7 +1465,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
             if (start < download_watch.address + download_watch.size &&
                 download_watch.address < start + copy.size) {
                 static std::atomic<u32> watch_reports{0};
-                u32 changed = 0, nan_words = 0, first = 0;
+                u32 changed = 0, nan_words = 0, one_words = 0, first = 0;
                 for (u64 o = 0; o + 4 <= copy.size; o += 4) {
                     u32 now, next;
                     std::memcpy(&now, dst_addr + o, 4);
@@ -1474,7 +1474,8 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                         if (!changed++) {
                             first = u32(o);
                         }
-                        nan_words += next == 0x7fc00000u || next == 0x3f800000u;
+                        nan_words += next == 0x7fc00000u;
+                        one_words += next == 0x3f800000u;
                     }
                 }
                 // Allocator blocks of 0x840 bytes (a 2 KiB GPU buffer): is the next block's size field sane?
@@ -1495,7 +1496,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                     }
                     continue;
                 }
-                if (nan_words && watch_reports.fetch_add(1) < 3000) {
+                if ((nan_words || one_words) && watch_reports.fetch_add(1) < 3000) {
                     // The game's allocator keeps the block size at payload - 0xc (negative: in use).
                     const s32 block_tag = *reinterpret_cast<const s32*>(dst_addr - 0xc);
                     std::printf("Watch download: block tag %d (payload %d): ", block_tag,
@@ -1504,11 +1505,12 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                                 int(memory_tracker->IsRegionCpuModified(start, copy.size)),
                                 DescribeWatchedBindings(start + first, 4).c_str());
                     std::printf("Watch download: %#llx (%llu bytes) request %#llx+%#llx: %u dwords change, "
-                                "%u become NaN/1.0f, first at +%#x (guest %08x -> %08x)\n",
+                                "%u become NaN, %u become 1.0f, first at +%#x (guest %08x -> %08x)\n",
                                 static_cast<unsigned long long>(start),
                                 static_cast<unsigned long long>(copy.size),
                                 static_cast<unsigned long long>(device_addr),
-                                static_cast<unsigned long long>(size), changed, nan_words, first,
+                                static_cast<unsigned long long>(size), changed, nan_words,
+                                one_words, first,
                                 *reinterpret_cast<const u32*>(dst_addr + first),
                                 *reinterpret_cast<const u32*>(data + first));
                 }

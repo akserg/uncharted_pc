@@ -45,6 +45,7 @@ public:
     Id Def(const IR::Value& value);
 
     void DefineBufferProperties();
+    void DefineBufferLimits();
     void DefineAmdPerVertexAttribs();
     void DefineWorkgroupIndex();
 
@@ -362,6 +363,8 @@ public:
         u32 binding;
         BufferType buffer_type;
         std::array<Id, u32(PointerSize::NumClass)> offsets;
+        /// bbport: elements of each size inside the binding (Profile::emulate_buffer_bounds).
+        std::array<Id, u32(PointerSize::NumClass)> limits;
         std::array<BufferSpv, u32(PointerType::NumAlias)> aliases;
 
         template <class Self>
@@ -372,6 +375,11 @@ public:
         template <class Self>
         auto& Offset(this Self& self, PointerSize size) {
             return self.offsets[u32(size)];
+        }
+
+        template <class Self>
+        auto& Limit(this Self& self, PointerSize size) {
+            return self.limits[u32(size)];
         }
     };
 

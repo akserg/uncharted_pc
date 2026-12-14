@@ -157,6 +157,13 @@ struct Info : InfoPersistent {
 
     std::array<Interpolation, IR::NumParams> fs_interpolation{};
 
+    /// bbport: the buffers of the guest shader, by which passes such as copies and clears are
+    /// recognized: without the one added for range checks.
+    size_t NumShaderBuffers() const noexcept {
+        return buffers.size() -
+               std::ranges::count_if(buffers, [](const auto& b) { return b.IsBoundsOnly(); });
+    }
+
     Info() = default;
     Info(HwStage stage_, SwStage l_stage_, ShaderParams params)
         : InfoPersistent(stage_, l_stage_, params.hash), pgm_base{params.Base()},
