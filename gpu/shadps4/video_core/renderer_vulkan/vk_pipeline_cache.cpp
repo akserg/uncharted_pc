@@ -381,7 +381,17 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         db.Open();
         // Not warm until StartWarmUp has run and finished: nothing may select pipelines before.
         warm_done.store(false, std::memory_order_release);
-        if (!db.Directory().empty()) {
+        // bbport macOS: not with MoltenVK. Its blob is the Metal source of every shader it ever saw (also
+        // of older builds), and vkCreatePipelineCache compiles all of it, one by one, before the window shows
+        // anything: 1.5 to 4 minutes whenever Metal's own cache lacks them (after an update, a macOS update
+        // or eviction). Without it StartWarmUp builds the same pipelines on all threads while the game
+        // loads (4260 in 8 s). docs/macos/M6-ship.md, Task 3c.
+        const bool use_driver_cache = instance.GetDriverID() != vk::DriverId::eMoltenvk;
+        if (!use_driver_cache && !db.Directory().empty()) {
+            std::error_code ec;
+            std::filesystem::remove(db.Directory() / "vulkan_driver.vkc", ec); // an older build's, up to 90 MB
+        }
+        if (use_driver_cache && !db.Directory().empty()) {
             driver_cache_path = db.Directory() / "vulkan_driver.vkc";
             std::error_code ec;
             const auto size = std::filesystem::file_size(driver_cache_path, ec);
