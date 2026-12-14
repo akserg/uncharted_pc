@@ -9,6 +9,9 @@ Everything in the 0.1.0 notes below still applies, except what they say about th
   M4 Max the first picture now comes after about 13 to 30 seconds on the first start after an install, an update or a
   macOS update (about 50 seconds after a macOS update with a shader cache from many hours of play), and after about 7
   seconds on later starts. Slower Macs take longer.
+- **Uncharted 3 cloth moves.** Jackets, scarf, awnings and young Nate's satchel are simulated again and drawn whole.
+  In 0.1.0 they were frozen. The first start rebuilds the shader cache. Uncharted 3 is somewhat slower for it (about
+  40 fps standing in the chapter 18 desert on an M4 Max).
 - **The app says what it is doing.** During that first start a small "Preparing the game" panel is shown over the black
   window until the first picture. Started from Terminal, `run.sh` prints a line instead.
 
@@ -88,9 +91,9 @@ are not affected. The full key table is in `README-macOS.txt`.
   and about 49 fps in another (the war temple). Started from Terminal, `BB_U2_FAST=1` is faster (37 and 56 fps) but
   draws guns black, and crashes after checkpoints and in cutscenes can come back. Uncharted 2 has not been played
   through.
-- **Uncharted 3: cloth is static.** Jackets (Drake, Sully) and awnings do not move, and young Nate's satchel sticks
-  out at his side. The dark triangles that flashed across the screen for single frames (seen in the desert chapter)
-  are fixed; other meshes may still flash. Uncharted 3 has been played into chapter 18, not finished.
+- **Uncharted 3** runs below 60 fps in places. The dark triangles that flashed across the screen for single frames
+  (seen in the desert chapter) are fixed; other meshes may still flash. Uncharted 3 has been played into chapter 18,
+  not finished.
 - **Uncharted 3 can crash, rarely**: seen twice after 12 minutes or more of play. The cause is not found and the
   crash is not known to be fixed.
 - **Short freezes** when a new scene or effect appears, in all games, and more of them on the first runs while the

@@ -111,12 +111,12 @@ It prints one line at the start, for example
 `macOS: VULKAN_SDK=/Users/you/VulkanSDK/1.4.363.0/macOS, MoltenVK ICD found, BB_GPU_ID=0`.
 
 **Settings per game** (all platforms; the same as the Windows launcher `run.py`, where the reasons are
-explained, except for U1's scalar copy and U3's `BB_GPU_MERGE` on macOS). They are chosen for the executable that is about to start, so
+explained, except for U1's scalar copy on macOS). They are chosen for the executable that is about to start, so
 they change when you switch games:
 
 | Variable | U1 | U2 | U3 | What it is for |
 |---|---|---|---|---|
-| `BB_GPU_MERGE` | not set | `0` | macOS `0`, elsewhere not set | U2: grenade, vehicle and convoy results the game reads back. U3 on macOS: Drake's jacket |
+| `BB_GPU_MERGE` | not set | `0` | not set | U2: grenade, vehicle and convoy results the game reads back |
 | `BB_TINY_READBACK` | `0` | `1` | `1` | U2, U3: blur while aiming |
 | `BB_READBACK_SMALL_BUFFERS` | `0` | `1` | `1` | U2, U3: guns drawn black |
 | `BB_SCALAR_COPY64_SYNC` / `_DEFER` | macOS `0` / `0`, elsewhere `2` / `1` | `2` / `1` | `0` / `0` | U1, U2: crashes after checkpoints, in the Customs House and in cutscenes |
@@ -125,13 +125,11 @@ On macOS U1 starts with the scalar copy off: it was played from the start to "Sh
 crash, and it costs frame rate. If U1 crashes in a cutscene or after a checkpoint, turn it on with
 `BB_SCALAR_COPY64_SYNC=2 BB_SCALAR_COPY64_DEFER=1 BB_EXE=u1 ./run.sh`. The U1 line says `(macOS default)`.
 
-On macOS U3 starts with `BB_GPU_MERGE=0`: without it Drake's jacket bursts into screen-filling triangles. The U3
-line says `(GPU_MERGE=0: macOS default)`.
-
-U3 on macOS also starts with `BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01` (the line ends with
-`(macOS default)`): four cloth solvers are not run, so the jackets and awnings stay whole but **do not move**, and
-young Nate's satchel sticks out at his side (section 8). Set `BB_SKIP_SHADERS=` (empty) to run them and get the
-wrong rendering back, or your own list. The log says `GPU: BB_SKIP_SHADERS: skipping ...` once per skipped shader.
+**Buffer range checks (all games).** MoltenVK has no `robustBufferAccess2`, so compute shaders check each buffer index
+against the bound size themselves: a read past it gives 0 and a write is dropped, as on the PS4. Without this Uncharted 3's
+cloth solvers computed NaN and wrote into other buffers (`docs/macos/M7-u2-u3.md`, round 13). `BB_BUFFER_BOUNDS=0` turns
+it off, for tests; delete `user/cache` when you change it. U3 on macOS no longer starts with `BB_GPU_MERGE=0` or a
+`BB_SKIP_SHADERS` list.
 
 **Compute shader barriers (all games).** On MoltenVK the port adds barriers to compute shaders that share memory inside a
 64-thread group, as on NVIDIA: Apple GPUs run such a group as two halves of 32. Without them Uncharted 3 drew dark
@@ -139,16 +137,16 @@ triangles across the screen for single frames (desert chapter; `docs/macos/M7-u2
 `BB_LDS_BARRIERS=0` turns them off, for tests; delete `user/cache` when you change it, cached shaders keep the old code.
 The first start of a build with this change rebuilds the shader cache. (MoltenVK's own cache file, `vulkan_driver.vkc`, is
 no longer used: loading it could take minutes; `docs/macos/M6-ship.md`, task 3c.)
-They do not fix the skipped U3 cloth solvers or U2's black guns with the fast settings (round 12).
+They do not fix U2's black guns with the fast settings (round 12).
 
 **U2 fast settings.** `BB_U2_FAST=1 BB_EXE=u2 ./run.sh` trades correct rendering for speed: GPU merge on,
 small-buffer read-backs and the scalar copy off, so **guns are drawn black** and what the settings above protect
 against (grenade, vehicle and convoy results, crashes after checkpoints and in cutscenes) can come back. Aiming
 stays sharp. Your own values still win, and the U2 line says `(BB_U2_FAST)`.
 
-**Side queue (macOS).** With `BB_GPU_MERGE=0` (U2 and U3) the port asks MoltenVK for a second GPU queue, which it only
+**Side queue (macOS).** With `BB_GPU_MERGE=0` (U2) the port asks MoltenVK for a second GPU queue, which it only
 offers under Rosetta when its semaphores are switched to CPU callbacks; the log then says
-`GPU: side queue from queue family ...`. `BB_SIDE_QUEUE=0` turns this off (try it if U2 or U3 hangs or misbehaves),
+`GPU: side queue from queue family ...`. `BB_SIDE_QUEUE=0` turns this off (try it if U2 hangs or misbehaves),
 `BB_SIDE_QUEUE=1` turns it on for any game (U1 is untested with it).
 
 `BB_JITTER_PS=f614041e,b2a42acf,1a08df2d` is set for all three (it only matters with an upscaler). A value you set yourself is
@@ -219,14 +217,11 @@ once a second in `user/last_run.log`.
 - **Uncharted 2 speed:** below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max, averaged
   over recorded routes: about **29 fps** in the train level (chapter "Locomotion") and **49 fps** in the war temple
   (round 12). `BB_U2_FAST=1` (section 5) gives 37 and 56 fps there, but still draws guns black.
-- **Uncharted 3 cloth is static.** macOS skips four cloth solvers
-  (`BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01`), retested in round 12 with the compute barriers: without
-  the skip the awnings burst into flying sheets, Drake's and Sully's jackets lose their lower part, and `1c957b01`
-  writes NaN into the game's heap. With it, jackets and awnings are whole but do not move, and young Nate's satchel
-  sticks out at his side. A caller's `BB_SKIP_SHADERS` wins and an empty value turns the skip off.
+- **Uncharted 3 speed:** below 60 fps in places. Standing in the chapter 18 desert it ran at 40-43 fps on an M4 Max
+  (round 13); running the cloth with GPU merge on costs a few fps.
 - **Uncharted 3 crash:** two crashes after 12 minutes or more of play, on a job worker in the game's heap free
-  routine (rounds 5 to 8 of `docs/macos/M7-u2-u3.md`). Both were before all four cloth solvers were skipped. The
-  cause is not found and it has not been reproduced since, so it **may still occur**. To capture it, play with
+  routine (rounds 5 to 8 of `docs/macos/M7-u2-u3.md`). Round 13 stopped stray writes by the cloth solvers, a possible cause. The
+  cause is not proven and it has not been reproduced since, so it **may still occur**. To capture it, play with
   `BB_WATCH_DOWNLOAD=7110000000,1000000` and send `user/last_run.log`.
 - **Uncharted 3 triangles:** the dark triangles that flashed across the screen for single frames (desert chapter)
   are fixed (round 11). Other meshes may still flash.

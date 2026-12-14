@@ -91,9 +91,9 @@ KNOWN LIMITS
     level and about 49 fps in the war temple. Started from Terminal,
     BB_U2_FAST=1 is faster, but guns are drawn black and crashes after
     checkpoints and in cutscenes can come back.
-  - Uncharted 3: cloth (jackets, awnings) is static and young Nate's satchel
-    sticks out at his side. The dark triangles in the desert are fixed; other
-    meshes may still flash.
+  - Uncharted 3 runs below 60 fps in places (about 40 fps standing in the
+    chapter 18 desert on an M4 Max). Cloth moves and the dark triangles in the
+    desert are fixed; other meshes may still flash.
   - Uncharted 3 can crash occasionally, seen after 12 minutes or more of play.
     The cause is not found.
   - Short hitches in all games. The first start after updating rebuilds the
