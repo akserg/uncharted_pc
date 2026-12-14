@@ -92,7 +92,10 @@ BB_GAME_DIR=/path/to/CUSA02344 BB_EXE=u1 ./run.sh
 ```
 
 `BB_GAME_DIR` is the folder with `eboot.bin`. `BB_EXE` is `u1`, `u2` or `u3` (default `u1`). The first start
-prepares the game files and compiles shaders, so it is slow; the menus take about 75 s to reach the START screen.
+after a build, or after a macOS update, keeps the window black for about half a minute on an M4 Max, at most a minute (longer on slower
+Macs) while Rosetta translates the program and Metal compiles shaders; `run.sh` then prints `First start of Uncharted 1
+with this version: ...`. Later starts show the first frame after about 7 s (`GPU: first frame presented` in the log).
+The menus take about 75 s to reach the START screen.
 Stop with Ctrl+C in the terminal or by closing the window.
 
 On macOS `run.sh` sets these itself, and each can be overridden by putting your own value in front of the command:
@@ -134,7 +137,8 @@ wrong rendering back, or your own list. The log says `GPU: BB_SKIP_SHADERS: skip
 64-thread group, as on NVIDIA: Apple GPUs run such a group as two halves of 32. Without them Uncharted 3 drew dark
 triangles across the screen for single frames (desert chapter; `docs/macos/M7-u2-u3.md`, round 11).
 `BB_LDS_BARRIERS=0` turns them off, for tests; delete `user/cache` when you change it, cached shaders keep the old code.
-The first start of a build with this change rebuilds the shader cache.
+The first start of a build with this change rebuilds the shader cache. (MoltenVK's own cache file, `vulkan_driver.vkc`, is
+no longer used: loading it could take minutes; `docs/macos/M6-ship.md`, task 3c.)
 They do not fix the skipped U3 cloth solvers or U2's black guns with the fast settings (round 12).
 
 **U2 fast settings.** `BB_U2_FAST=1 BB_EXE=u2 ./run.sh` trades correct rendering for speed: GPU merge on,
@@ -301,6 +305,10 @@ same if the launcher is killed outright.
 **First open of a download.** The app is signed ad hoc, not notarized, so macOS blocks it once: close the message
 with "Done", then System Settings > Privacy & Security > "Open Anyway". Or remove the flag:
 `xattr -dr com.apple.quarantine "/Applications/Uncharted Collection.app"`.
+
+**First start.** After an install, an update or a macOS update the window stays black for about half a minute on an M4
+Max, at most a minute, longer on slower Macs. From 5 seconds on the app shows a small "Preparing the game" panel over it until the first
+frame; on later starts only if one takes more than 15 seconds. The same goes for the first switch to another game.
 
 **Data.** Nothing is written inside the app. Saves, log, shader cache, prepared files and `.ini` files are in
 `~/Library/Application Support/Uncharted Collection/` (`user/last_run.log`; `user/launcher.log` is the last start's

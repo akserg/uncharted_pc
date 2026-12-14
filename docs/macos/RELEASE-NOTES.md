@@ -1,5 +1,24 @@
 # Uncharted Collection for macOS: release notes
 
+## 0.1.1
+
+Everything in the 0.1.0 notes below still applies, except what they say about the slow first start.
+
+- **The black window at the start no longer lasts minutes.** After an update, and sometimes on later starts too, the
+  game could show a black window for two to four minutes: it compiled old shaders again before drawing anything. On an
+  M4 Max the first picture now comes after about 13 to 30 seconds on the first start after an install, an update or a
+  macOS update (about 50 seconds after a macOS update with a shader cache from many hours of play), and after about 7
+  seconds on later starts. Slower Macs take longer.
+- **The app says what it is doing.** During that first start a small "Preparing the game" panel is shown over the black
+  window until the first picture. Started from Terminal, `run.sh` prints a line instead.
+
+**First open:** the steps are those of 0.1.0 (blocked once, then **Open Anyway**, then choose the game folder). After
+that the window stays black for about half a minute; wait for the panel to go away. The START screen comes about a
+minute later, after the game's own logos.
+
+**Updating from 0.1.0:** replace the app. Saves and settings stay. The first start removes a shader cache file of up to
+90 MB that is no longer needed.
+
 ## 0.1.0 (first release, based on upstream 0.3.16)
 
 ### What this is

@@ -37,7 +37,7 @@ A zip that a macOS 15.4+ user can unpack and run.
 |---|---|
 | 1. `run.sh` works from any new terminal | **done**, commit `a104ddc` |
 | 2. Packaging (`package.sh`, dylib bundle) | **done**, commit `0bede7e` (see "Task 2" below) |
-| 3. `.app` bundle, signing | **done**, commit `e9b48b0` (see "Task 3" below) |
+| 3. `.app` bundle, signing | **done**, commit `e9b48b0` (see "Task 3" below); slow first start and its message: "Task 3c" |
 | 4. `docs/MACOS_BUILD.md` | **done**, commit in the docs commit that follows `a104ddc` (`git log -- docs/MACOS_BUILD.md`) |
 | 5. Clean-machine test | **done** 2026-12-13, owner test (see "Task 5" below) |
 | 6. Rebase onto upstream, PR decision | not started |
@@ -159,7 +159,7 @@ No symbol table entry (`nm -ap`), install name, rpath or script held a path (Tas
 Open:
 
 - The first start of the freshly unzipped copy took about 3 minutes to its first `PERF` line, later starts 12 s. The
-  cause was not examined (a cold Metal shader cache is the guess).
+  cause was not examined (a cold Metal shader cache is the guess). Found and fixed in task 3c.
 - `docs/macos/README.md` still names the old `$BB_DEPS` default.
 - Zips already in `dist/` from before this change still contain the paths: do not publish them.
 - Network functions and video playback were not exercised with the rebuilt libraries.
@@ -268,6 +268,84 @@ dies, so the launcher only ever sends `SIGTERM`.
 A second `open` while the game ran still brought it to the front. Not tried: a real log out or shut down, Cmd-Q and
 the Dock menu (the same `applicationShouldTerminate` as the `osascript` quit), "Apply and restart" (it replaces
 `bb-probe` with `bash run.sh` in the same group), and a quit during a save.
+
+### Task 3c: the black window at the first start (2026-12-14, branch `macos`, commits `a945390`, `580a8ce`)
+
+**Cause.** The 2.5 to 3 minutes were one call: `vkCreatePipelineCache` with the stored `vulkan_driver.vkc`. MoltenVK
+compiles every shader library in that file before the call returns, on the main thread, one at a time (`sample`: all of
+`bb:main` is in that call; `MTLCompilerService` is at exactly one core; nothing is printed between `Texture cache:` and
+`draw preparation workers`). Libraries that Metal's own per-user cache still holds load at once, the others are compiled
+again. The file kept the shaders of every older build (86 to 88 MB), and after a change of the shader cache version it
+was loaded in full and the cache cleared 0.6 s later. In the owner's start on 2026-12-14 the game was prepared at
+17:17:29 and the new cache begun at 17:20:05.
+
+**Timelines** (M4 Max, U1, seconds from `open`; the first frame is the first one the game presents). "Cold Metal": a test
+copy whose `bb-probe` has its own bundle identifier, which gives it an empty Metal cache. "New copy": freshly unzipped, so
+Rosetta has not translated it yet.
+
+| Phase | Clean Mac (simulated), new build | Update, `c81bb2c` | Update, new build | Later start, new build |
+|---|---|---|---|---|
+| Launcher, `prepare.py`, linking modules | 1.1 | 0.5 | 0.8 | 0.5 |
+| Rosetta translates `bb-probe` and the libraries (new copy only), Vulkan device, window | 5.5 | 0.3 | 5.1 | 0.3 |
+| **`vkCreatePipelineCache`** | 0 | **198** | 0 | 0 |
+| Presenter, patches to the game's code | 0.8 | 0.4 | 0.4 | 0.3 |
+| The game's own start (one thread busy for 5 to 6 s, also on later starts) | 6.0 | 5.8 | 5.8 | 5.8 |
+| First pipelines, compiled by Metal if it does not have them | 4.5 | 0.1 | 0.7 | 0.2 |
+| **First frame** | **17.9** | **205** | **12.8** | **7.1** |
+
+Rosetta alone is about 4.3 s of its row. Module linking is under 0.1 s, and the CPU patch scan finds nothing to rewrite.
+
+| Case | `c81bb2c` | New build |
+|---|---|---|
+| Clean Mac: nothing cached | 18 | 18 |
+| Update that changes the shader cache version (copy of the checkout's old cache) | 205 | 13 |
+| Valid cache, empty Metal cache (350 pipelines; a macOS update should look like this) | 240 | 29 |
+| Copy of the owner's cache, ordinary restarts after the update | over 35 twice (stopped), then 95 | 22 (first start), then 7 |
+| Large valid cache (4260 pipelines), empty Metal cache | not timed | 51 |
+| Later start, everything cached | 7.8 | 7.1 |
+
+So the wait was not limited to the first start: it came back whenever Metal's cache had dropped libraries, and it does
+not come with an empty data folder. Task 2b's 3 minutes with a freshly unzipped copy were not reproduced that way; that
+run may have had an older cache in its `user/`. An update without a version change keeps the cache and only adds Rosetta's 5 s.
+
+**U2 and U3** share U1's cache folder, so the file hit whichever game started first. First start of each through the
+collection menu, new build, their shaders new to Metal: U3 3 s, U2 8 s from the switch to the first frame.
+
+**Shortened** (`vk_pipeline_cache.cpp`): with MoltenVK the file is neither read nor written, and an existing one is
+removed. The port's own preload (`StartWarmUp`) builds the same pipelines from the cached SPIR-V on 14 threads while the
+game runs: 350 pipelines in 4 s, 4260 in 8 to 12 s with Metal's cache filled, against 0.1 s for 350 with the file. With an empty
+Metal cache the game's first pipelines queue behind the preload's, which is the 29 and 51 s in the table; the rest of the
+4260 then compiles for about 3 minutes in the background, at 60 fps apart from a few long frames. Other
+drivers are unchanged. Left alone: Rosetta's translation (done by macOS, once per copy), the game's own 5 s, and the
+first Metal compiles, which need the game's shaders and so cannot be made at build time.
+
+**Telling the player:**
+
+- Signal: `GPU: first frame presented`, printed once by `Presenter::Present` after the first frame that comes from the
+  game (not the blank frames before it). That frame is still black; the first logo fades in about 2 s later.
+- At the same moment `bb-probe` writes `user/started-<executable>.txt` with the size and time of the two binaries and the
+  macOS build. `run.sh` compares it before each game and prints `First start of Uncharted 1 with this version: preparing
+  shaders, this can take a minute. Later starts are fast.` if it differs.
+- The launcher reads `launcher.log` four times a second. Panel after 5 s if `run.sh` printed that line, after 15 s
+  otherwise: a normal start needs 7 s here, so 5 s for every start would have shown it each time. It also follows a
+  switch of game and "Apply and restart". It closes on the signal, on quit and when `run.sh` ends.
+- The panel is a borderless non-activating `NSPanel` at floating level that cannot become key and ignores the mouse,
+  centred on the game's window.
+
+**Verification** (gate pass before each commit; test copies and data under `/tmp`):
+
+- Cold start: the window list shows the panel (380x84, layer 3, over the 1728x1084 game window) from 5.0 s after the
+  start of `run.sh` until the first frame; `bb-probe` is the front app all the time. Later start: no panel.
+- Quit during the wait, with `osascript` and with `SIGTERM`: no process and no panel 0.2 s later, log ends with
+  `Window closed (...)`, no stamp written.
+- Switch to U2: the panel showed again from 5 s to 8 s. Switch to U3 (3 s): none.
+- Checkout: the line on the first run and not on the second; presenter and first frame both times.
+- U1 benchmark route (`m6r7`, one run): 59.99 fps, p99 16.68 ms, 0.01 % of frames over 20 ms (`r10`: 59.99, 16.68,
+  0.02 %).
+
+Not verified: a real macOS update, slower Macs ("a minute" is an estimate), a full-screen game, "Apply and restart" with
+the panel, a screenshot of the panel on the screen (no Screen Recording permission; its drawing was checked offscreen),
+and short freezes when a player with a large cache loads a save before the preload has finished.
 
 ### Task 5: clean-machine test (2026-12-13, owner test of `uncharted-macos-e9b48b0.zip`)
 
