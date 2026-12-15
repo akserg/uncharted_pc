@@ -9,9 +9,11 @@ Everything in the 0.1.0 notes below still applies, except what they say about th
   M4 Max the first picture now comes after about 13 to 30 seconds on the first start after an install, an update or a
   macOS update (about 50 seconds after a macOS update with a shader cache from many hours of play), and after about 7
   seconds on later starts. Slower Macs take longer.
-- **Uncharted 3 cloth moves.** Jackets, scarf, awnings and young Nate's satchel are simulated again and drawn whole.
-  In 0.1.0 they were frozen. The first start rebuilds the shader cache. Uncharted 3 is somewhat slower for it (about
-  40 fps standing in the chapter 18 desert on an M4 Max).
+- **Uncharted 3 cloth.** The out-of-range buffer accesses of its cloth solvers are fixed (the port checks buffer
+  ranges itself), but one owner session crashed with the solvers running and GPU merge on, and the cause was not found
+  (see Known limits). So Uncharted 3 starts, as in 0.1.0, with GPU merge off and the jacket, awning and satchel cloth
+  solvers skipped: jackets and awnings stay still, young Nate's satchel sticks out sideways, and in the desert the
+  scarf can snap to its rest pose for a frame. The first start rebuilds the shader cache.
 - **The app says what it is doing.** During that first start a small "Preparing the game" panel is shown over the black
   window until the first picture. Started from Terminal, `run.sh` prints a line instead.
 
@@ -94,8 +96,10 @@ are not affected. The full key table is in `README-macOS.txt`.
 - **Uncharted 3** runs below 60 fps in places. The dark triangles that flashed across the screen for single frames
   (seen in the desert chapter) are fixed; other meshes may still flash. Uncharted 3 has been played into chapter 18,
   not finished.
-- **Uncharted 3 can crash, rarely**: seen twice after 12 minutes or more of play. The cause is not found and the
-  crash is not known to be fixed.
+- **Uncharted 3 can crash, rarely**: seen three times (the last with the cloth solvers running and GPU merge on). The
+  cause is not found. Two 30-minute scripted runs that load a chapter every two minutes (round 14), with a heap checker
+  on, had no crash and no heap damage, so the crash is not reproduced; the defaults that the owner played an hour with
+  are back.
 - **Short freezes** when a new scene or effect appears, in all games, and more of them on the first runs while the
   shader cache fills. The first start after updating from an earlier build rebuilds that cache. Uncharted 1 runs at a
   steady 60 fps on an M4 Max apart from these.

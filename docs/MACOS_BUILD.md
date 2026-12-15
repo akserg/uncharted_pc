@@ -128,8 +128,15 @@ crash, and it costs frame rate. If U1 crashes in a cutscene or after a checkpoin
 **Buffer range checks (all games).** MoltenVK has no `robustBufferAccess2`, so compute shaders check each buffer index
 against the bound size themselves: a read past it gives 0 and a write is dropped, as on the PS4. Without this Uncharted 3's
 cloth solvers computed NaN and wrote into other buffers (`docs/macos/M7-u2-u3.md`, round 13). `BB_BUFFER_BOUNDS=0` turns
-it off, for tests; delete `user/cache` when you change it. U3 on macOS no longer starts with `BB_GPU_MERGE=0` or a
-`BB_SKIP_SHADERS` list.
+it off, for tests; delete `user/cache` when you change it. With the checks the cloth solvers no longer write NaN, but U3 on
+macOS starts again with `BB_GPU_MERGE=0` and `BB_SKIP_SHADERS=809864d3,4e4d676b,e0463cdf,1c957b01` (round 14): a session
+with the solvers running crashed in the game's heap. A caller's value wins; `BB_SKIP_SHADERS=` and `BB_GPU_MERGE=1` give
+the round 13 behaviour.
+
+**Heap checker (diagnosis, `BB_HEAP_CHECK=1` or a period in ms).** Hooks the game allocator's alloc and free and walks
+every heap seen under the game's own lock (U3: 12 heaps, about 10,400 blocks, 30-50 us a walk, 1-3 % of a core at the
+default 16 ms). On damage it logs the block, the bytes and every GPU-side guest write there since the last good walk
+with its caller (`HEAP CHECK:` lines).
 
 **Compute shader barriers (all games).** On MoltenVK the port adds barriers to compute shaders that share memory inside a
 64-thread group, as on NVIDIA: Apple GPUs run such a group as two halves of 32. Without them Uncharted 3 drew dark
@@ -217,12 +224,15 @@ once a second in `user/last_run.log`.
 - **Uncharted 2 speed:** below 60 fps with correct rendering (sharp aiming, textured guns). On an M4 Max, averaged
   over recorded routes: about **29 fps** in the train level (chapter "Locomotion") and **49 fps** in the war temple
   (round 12). `BB_U2_FAST=1` (section 5) gives 37 and 56 fps there, but still draws guns black.
-- **Uncharted 3 speed:** below 60 fps in places. Standing in the chapter 18 desert it ran at 40-43 fps on an M4 Max
-  (round 13); running the cloth with GPU merge on costs a few fps.
+- **Uncharted 3 speed:** below 60 fps in places (about 52 fps on average over the round 14 soak, which includes
+  menus and loads; the desert is slower). With the default settings the jacket, awning and satchel cloth is static, the
+  satchel sticks out, and the desert scarf can snap to its rest pose for a frame; starting with `BB_SKIP_SHADERS= BB_GPU_MERGE=1` (round 13) shows the cloth moving at a few fps less.
 - **Uncharted 3 crash:** two crashes after 12 minutes or more of play, on a job worker in the game's heap free
   routine (rounds 5 to 8 of `docs/macos/M7-u2-u3.md`). Round 13 stopped stray writes by the cloth solvers, a possible cause. The
-  cause is not proven and it has not been reproduced since, so it **may still occur**. To capture it, play with
-  `BB_WATCH_DOWNLOAD=7110000000,1000000` and send `user/last_run.log`.
+  cause is not proven and it has not been reproduced, so it **may still occur**. A third crash, with round 13's
+  settings (solvers running, GPU merge on), is in round 14; 60 minutes of scripted chapter loads with the heap checker on
+  (30 with the round 13 settings, 30 with the final defaults) gave no crash and no damaged heap. To capture it, play
+  with `BB_HEAP_CHECK=1` and send `user/last_run.log` (`HEAP CHECK: corruption` lines).
 - **Uncharted 3 triangles:** the dark triangles that flashed across the screen for single frames (desert chapter)
   are fixed (round 11). Other meshes may still flash.
 - **Games:** Uncharted 1 has been played from the start to "Showdown". Uncharted 2 has not been tested through.
