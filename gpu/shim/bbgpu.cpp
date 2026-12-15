@@ -142,7 +142,8 @@ void MemoryManager::CopySparseMemory(VAddr source, u8* dest, u64 size) {
     });
 }
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
-    BbWriteLog::Note(reinterpret_cast<uintptr_t>(address), data, size, BbWriteLog::Backing);
+    BbWriteLog::NoteBacking(reinterpret_cast<uintptr_t>(address), data, size,
+                            __builtin_return_address(0));
     return runtime_memory_write_backing(reinterpret_cast<uintptr_t>(address), data, size) != 0;
 }
 bool MemoryManager::TryReadBacking(VAddr address, void* data, u64 size) {

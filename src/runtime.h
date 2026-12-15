@@ -158,4 +158,7 @@ typedef struct {
     const unsigned char *patch;
 } RuntimeGuestCallback;
 const RuntimeGuestCallback *runtime_guest_callbacks(size_t *count);
+/* runtime_heapcheck.c: BB_HEAP_CHECK=<ms> (0: off), and the hook on the game allocator's alloc and free. */
+int runtime_heap_check_ms(void);
+void runtime_heap_check_on_call(uint64_t heap);
 #endif

@@ -631,6 +631,9 @@ Liverpool::Task Liverpool::ProcessCeUpdate(std::span<const u32> ccb) {
                 rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonConstRam);
             }
             const auto* dump_const = reinterpret_cast<const PM4DumpConstRam*>(header);
+            BbWriteLog::Note(reinterpret_cast<u64>(dump_const->Address<void*>()),
+                             cblock.constants_heap.data() + dump_const->Offset(),
+                             dump_const->Size(), BbWriteLog::WriteData);
             memcpy(dump_const->Address<void*>(),
                    cblock.constants_heap.data() + dump_const->Offset(), dump_const->Size());
             break;

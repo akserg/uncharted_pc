@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_write_log.h"
 
+#include "video_core/buffer_cache/region_definitions.h"
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -17,11 +22,14 @@
 #endif
 #include <x86intrin.h>
 
+extern "C" std::uint64_t runtime_tsc_frequency(void);
+
 namespace BbWriteLog {
 namespace {
 struct Entry {
     std::uint64_t address, size, first, tsc;
     std::uint32_t source, tid;
+    const void* caller; ///< BB_HEAP_CHECK: who made a backing write
 };
 constexpr std::size_t Size = 1 << 20;
 std::array<Entry, Size> ring;
@@ -36,7 +44,8 @@ void Push(std::array<Entry, Size>& r, std::atomic<std::uint64_t>& h, const Entry
 }
 } // namespace
 
-void Record(std::uint64_t address, const void* data, std::uint64_t size, Source source);
+void Record(std::uint64_t address, const void* data, std::uint64_t size, Source source,
+            const void* caller = nullptr);
 
 int Mode() {
     static const int mode = [] {
@@ -46,8 +55,17 @@ int Mode() {
     return mode;
 }
 
+/// BB_HEAP_CHECK (src/runtime_heapcheck.c) needs the ring as BB_WRITE_LOG=1 fills it.
+bool HeapCheck() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_HEAP_CHECK");
+        return env && std::atoi(env) > 0;
+    }();
+    return on;
+}
+
 bool Enabled() {
-    return Mode() == 1;
+    return Mode() == 1 || HeapCheck();
 }
 
 void NoteIntent(std::uint64_t address, const void* data, std::uint64_t size, Source source) {
@@ -62,9 +80,10 @@ void Note(std::uint64_t address, const void* data, std::uint64_t size, Source so
     }
 }
 
-void Record(std::uint64_t address, const void* data, std::uint64_t size, Source source) {
+void Record(std::uint64_t address, const void* data, std::uint64_t size, Source source,
+            const void* caller) {
     static thread_local const std::uint32_t tid = static_cast<std::uint32_t>(gettid());
-    Entry e{address, size, 0, __rdtsc(), source, tid};
+    Entry e{address, size, 0, __rdtsc(), source, tid, caller};
     std::memcpy(&e.first, data, size < 8 ? size : 8);
     Push(ring, head, e);
     // Only small writes are scanned: scanning downloads of megabytes delays them enough to hide
@@ -84,7 +103,53 @@ void Record(std::uint64_t address, const void* data, std::uint64_t size, Source 
         }
     }
 }
+void NoteBacking(std::uint64_t address, const void* data, std::uint64_t size, const void* caller) {
+    if (Enabled()) {
+        Record(address, data, size, Backing, caller);
+    }
+}
 } // namespace BbWriteLog
+
+extern "C" std::uint32_t bbgpu_guest_frame() {
+    return VideoCore::g_guest_frames.load(std::memory_order_relaxed);
+}
+
+extern "C" std::uint64_t bbgpu_heap_check_logged() {
+    return BbWriteLog::head.load();
+}
+
+extern "C" void bbgpu_heap_check_writers(std::uint64_t begin, std::uint64_t end,
+                                         std::uint64_t since_tsc) {
+    using namespace BbWriteLog;
+    const std::uint64_t n = head.load();
+    const std::uint64_t now = __rdtsc();
+    int since = 0, before = 0;
+    for (std::uint64_t i = n; i-- > (n > Size ? n - Size : 0);) {
+        const Entry& e = ring[i % Size];
+        const bool recent = e.tsc >= since_tsc;
+        if (e.address + e.size <= begin || e.address >= end || (recent ? since >= 60 : before >= 6)) {
+            continue;
+        }
+        recent ? ++since : ++before;
+        Dl_info info{};
+        const bool known = e.caller && dladdr(e.caller, &info) && info.dli_sname;
+        std::printf("HEAP CHECK:   writer (%s the last good walk, %.4f s ago): %s %#llx+%#llx first "
+                    "%#llx tid %u by %s+%#llx\n",
+                    recent ? "after" : "before", double(now - e.tsc) / double(runtime_tsc_frequency()),
+                    e.source == Backing ? "backing" : e.source == Fence ? "fence" : "WriteData",
+                    (unsigned long long)e.address, (unsigned long long)e.size,
+                    (unsigned long long)e.first, e.tid, known ? info.dli_sname : "?",
+                    (unsigned long long)(known ? std::uintptr_t(e.caller) -
+                                                     std::uintptr_t(info.dli_saddr)
+                                               : 0));
+    }
+    std::printf("HEAP CHECK:   %d writes by the GPU emulation there since the last good walk "
+                "(%llu logged in all)\n",
+                since, (unsigned long long)n);
+    if (n > Size && ring[(n - Size) % Size].tsc > since_tsc) {
+        std::printf("HEAP CHECK:   (the write ring does not reach back to the last good walk)\n");
+    }
+}
 
 extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
     using namespace BbWriteLog;

@@ -1025,6 +1025,7 @@ static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t imag
     for (size_t i=0;i<count;++i) {
         const RuntimeGuestCallback *c=&callbacks[i];
         if (skip && *skip && strstr(c->name,skip)) continue;
+        if (strstr(c->name,"heap check") && !runtime_heap_check_ms()) continue;
         uint64_t found=0;
         size_t length=0, matches=find_pattern(segments,ns,c->pattern,&found,&length);
         if (matches>1) { printf("Callbacks: %s: %zu matches, not installed\n",c->name,matches); continue; }

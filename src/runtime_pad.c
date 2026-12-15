@@ -1232,6 +1232,12 @@ static void __attribute__((ms_abi)) u2_chapter_activate_us(uint64_t rdi, uint64_
     (void)rsi; (void)r14; (void)regs;
     u2_chapter_activate(rdi,image,0xa60460,u2_apply_settings_us,sizeof(u2_apply_settings_us));
 }
+static void __attribute__((ms_abi)) heap_check_hook(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14,
+                                                         const RuntimeGuestRegs *regs) {
+    (void)rsi; (void)image; (void)r14; (void)regs;
+    runtime_heap_check_on_call(rdi);
+}
+
 static const RuntimeGuestCallback guest_callbacks[]={
     /* U1 follow camera, build 100 */
     {"U1 follow camera (mouse)",
@@ -1438,6 +1444,14 @@ static const RuntimeGuestCallback guest_callbacks[]={
     {"U2 Chapter Select weapons: TaskActivate",
       "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 e4 e0 ff ff ff 48 81 ec a0 02 00 00 48 89 fb 48 8b 05 bb e8 5e 00 48 8b 00",
       0x0, 6, u2_chapter_activate_us, NULL},
+
+    /* BB_HEAP_CHECK (runtime_heapcheck.c; installed only when set): the game allocator's alloc and free (the heap in rdi). */
+    {"U3 heap check: allocator free",
+      "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 18 49 89 f4 49 89 fe 48 8d 05 ?? ?? ?? ?? 48 8b 00 48 89 45 d0 4d 8d 6e 50 bb 01 00 00 00",
+      0x0, 6, heap_check_hook, NULL},
+    {"U3 heap check: allocator alloc",
+      "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 28 89 4d bc 89 55 c0 41 89 f6 49 89 ff 48 8d 05 ?? ?? ?? ?? 48 8b 00 48 89 45 d0 4d 8d 6f 50",
+      0x0, 6, heap_check_hook, NULL},
 };
 const RuntimeGuestCallback *runtime_guest_callbacks(size_t *count) {
     *count=sizeof(guest_callbacks)/sizeof(*guest_callbacks);

@@ -4,7 +4,7 @@
 # ---- run.py's per-game settings, chosen for each executable (also after a switch) ----
 # The reasons for each are in run.py's main loop. A variable the caller set, even to an empty value, is
 # never changed. tools/macos/bench.sh sources this file for these two definitions.
-GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER BB_COPY64_EOP_READBACK BB_READBACK_SMALL_GATE"
+GAME_VARS="BB_GPU_MERGE BB_TINY_READBACK BB_READBACK_SMALL_BUFFERS BB_SCALAR_COPY64_SYNC BB_SCALAR_COPY64_DEFER BB_COPY64_EOP_READBACK BB_READBACK_SMALL_GATE BB_SKIP_SHADERS"
 CALLER_VARS=" "
 for var in $GAME_VARS; do
     # BB_RUN_SH_SET lists what game_defaults exported: the in-game restart runs run.sh again with the game's
@@ -15,7 +15,7 @@ done
 
 # game_defaults <executable name>: exports the settings of that executable and sets GAME_LINE.
 game_defaults() {
-    local key merge="" tiny=0 small=0 sync=0 defer=0 copyeop="" var value overrides="" exported="" note=""
+    local key merge="" skip="" tiny=0 small=0 sync=0 defer=0 copyeop="" var value overrides="" exported="" note=""
     case "$1" in
         eboot.bin)             key=u1; sync=2; defer=1
                                # macOS differs from run.py: the owner played U1 to "Showdown" without the copy
@@ -33,7 +33,27 @@ game_defaults() {
                                if [ "${BB_U2_FAST-}" = 1 ]; then
                                    merge=""; small=0; sync=0; defer=0; note=" (BB_U2_FAST)"
                                fi ;;
-        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1; copyeop=1 ;;
+        big3-ps4_Shipping.elf) key=u3; tiny=1; small=1; copyeop=1
+                               # Round 14: round 13 ran the cloth solvers with GPU merge on and nothing skipped; an owner
+                               # session crashed in the game's allocator at 0xd9d120 (heap garbage). It could not be
+                               # reproduced or fixed (30 min soak, heap checker: 0 events), so the settings the owner
+                               # played an hour with are the default again (docs/macos/M7-u2-u3.md, round 14).
+                               # macOS differs from run.py: with GPU merge on, Drake's jacket bursts into
+                               # screen-filling triangles. Without it the jacket's lower part is still drawn
+                               # wrong (docs/macos/M7-u2-u3.md, round 4).
+                               if [ "$(uname -s)" = Darwin ]; then
+                                   merge=0
+                                   case "$CALLER_VARS" in
+                                       *" BB_GPU_MERGE "*) ;;
+                                       *) note=" (GPU_MERGE=0: macOS default)" ;;
+                                   esac
+                                   # Cloth solvers that still go wrong on MoltenVK, also with the LDS barriers (round
+                                   # 12): 809864d3 bursts the awnings, e0463cdf / 4e4d676b cut Drake's / Sully's
+                                   # jacket short, 1c957b01 writes NaN into the game's heap. Skipping leaves cloth
+                                   # static (and young Nate's satchel, which follows 809864d3, sticking out).
+                                   # A caller's BB_SKIP_SHADERS wins; empty disables.
+                                   skip=809864d3,4e4d676b,e0463cdf,1c957b01
+                               fi ;;
         *)                     key="$1" ;;
     esac
     # As run.py: a caller's BB_SCALAR_COPY64_SYNC also leaves BB_SCALAR_COPY64_DEFER alone.
@@ -47,6 +67,7 @@ game_defaults() {
             BB_SCALAR_COPY64_DEFER)    value="$defer" ;;
             BB_COPY64_EOP_READBACK)    value="$copyeop" ;;
             BB_READBACK_SMALL_GATE)    value="" ;;   # as run.py: only a caller's value
+            BB_SKIP_SHADERS)           value="$skip" ;;
         esac
         case "$CALLER_VARS" in
             *" $var "*) overrides="$overrides${overrides:+ }$var=${!var}" ;;
@@ -59,6 +80,12 @@ game_defaults() {
     GAME_LINE="$GAME_LINE SCALAR_COPY64_SYNC=${BB_SCALAR_COPY64_SYNC-unset}/DEFER=${BB_SCALAR_COPY64_DEFER-unset}$note"
     GAME_LINE="$GAME_LINE COPY64_EOP_READBACK=${BB_COPY64_EOP_READBACK-unset}"
     GAME_LINE="$GAME_LINE READBACK_SMALL_GATE=${BB_READBACK_SMALL_GATE-unset} JITTER_PS=${BB_JITTER_PS-unset}"
+    if [ -n "$skip" ]; then
+        case "$CALLER_VARS" in
+            *" BB_SKIP_SHADERS "*) ;;
+            *) GAME_LINE="$GAME_LINE SKIP_SHADERS=$BB_SKIP_SHADERS (macOS default)" ;;
+        esac
+    fi
     GAME_LINE="$GAME_LINE (caller overrides: ${overrides:-none})"
 }
 

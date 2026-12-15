@@ -11,6 +11,9 @@ enum Source : std::uint32_t { Backing, WriteData, Fence, FenceIntent, WriteDataI
 bool Enabled();
 /// BB_WRITE_LOG=1: at the write itself (changes the timing of those writes).
 void Note(std::uint64_t address, const void* data, std::uint64_t size, Source source);
+/// A write through MemoryManager::TryWriteBacking (every GPU-side write to guest memory), with its
+/// caller.
+void NoteBacking(std::uint64_t address, const void* data, std::uint64_t size, const void* caller);
 /// BB_WRITE_LOG=2: where the GPU command thread decodes a fence or WriteData, off the write
 /// path (the address and value it will write later).
 void NoteIntent(std::uint64_t address, const void* data, std::uint64_t size, Source source);

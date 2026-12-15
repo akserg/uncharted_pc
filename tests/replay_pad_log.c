@@ -29,6 +29,8 @@ int bbgpu_mouse_sample(float *dx, float *dy, uint32_t *buttons, int *wheel) { *d
 int bbgpu_camera_yaw(float *yaw_degrees, double *age_seconds) { (void)yaw_degrees; (void)age_seconds; return 0; }
 void bbgpu_prompts_controller(int device) { (void)device; }
 void bbgpu_input_sample(void) {}
+int runtime_heap_check_ms(void) { return 0; }
+void runtime_heap_check_on_call(uint64_t heap) { (void)heap; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) { (void)table; (void)count; (void)name; return 0; }
 
 typedef struct { int raw[4]; int cx, cy; } Sample;
