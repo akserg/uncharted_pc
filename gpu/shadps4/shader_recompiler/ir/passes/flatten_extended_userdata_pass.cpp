@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <cstdio>
 #include <mutex>
 #include <unordered_map>
 #include <boost/container/flat_map.hpp>
@@ -42,11 +43,39 @@ static const u8* g_srt_codegen_start = nullptr;
 
 namespace Shader {
 
+// bbport: one line when the buffer passes 75 %, so a cache that keeps growing is visible before it aborts.
+// Called with g_srt_mutex held.
+static void NoteWalkerCodeUsage() {
+    static bool warned = false;
+    const size_t used = g_srt_codegen.getSize();
+    if (!warned && used > kWalkerCodeBytes / 4 * 3) {
+        warned = true;
+        std::printf("SRT walker code buffer is %.0f%% full: %.2f of %.0f MB used\n",
+                    100.0 * double(used) / double(kWalkerCodeBytes), double(used) / 1048576.0,
+                    double(kWalkerCodeBytes) / 1048576.0);
+        std::fflush(stdout);
+    }
+}
+
+// bbport: Xbyak throws when the buffer is full and nothing catches it on a translation thread (abort). Say why
+// first, then let the exception go on as before.
+[[noreturn]] static void WalkerCodeBufferFull() {
+    std::printf("SRT walker code buffer full (%.2f of %.0f MB): delete the shader cache folder or report this\n",
+                double(g_srt_codegen.getSize()) / 1048576.0, double(kWalkerCodeBytes) / 1048576.0);
+    std::fflush(stdout);
+    throw;
+}
+
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
     std::scoped_lock lock{g_srt_mutex};
     const auto func_addr = (PFN_SrtWalker)g_srt_codegen.getCurr();
-    g_srt_codegen.db(ptr, size);
+    try {
+        g_srt_codegen.db(ptr, size);
+    } catch (const Xbyak::Error&) {
+        WalkerCodeBufferFull();
+    }
     g_srt_codegen.ready();
+    NoteWalkerCodeUsage();
     return func_addr;
 }
 
@@ -747,12 +776,16 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     pass_info.dst_off_dw = NUM_USER_DATA_REGS;
     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
 
-    for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
-        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+    try {
+        for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
+            VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+        }
+        c.ret();
+    } catch (const Xbyak::Error&) {
+        WalkerCodeBufferFull();
     }
-
-    c.ret();
     c.ready();
+    NoteWalkerCodeUsage();
 
     info.srt_info.walker_func_size =
         c.getCurr() - reinterpret_cast<const u8*>(info.srt_info.walker_func);
