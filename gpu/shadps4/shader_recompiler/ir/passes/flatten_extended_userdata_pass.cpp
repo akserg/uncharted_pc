@@ -30,7 +30,12 @@
 
 using namespace Xbyak::util;
 
-static Xbyak::CodeGenerator g_srt_codegen(32_MB);
+// bbport: upstream sized this for the shaders of one session. The pipeline cache preload registers the
+// walker of every cached shader at each start: U2's cache (5415 shaders, about 6 KB each) fills 31.98 of
+// 32 MB, and the first new shaders after loading a save threw Xbyak::Error "code is too big" on a
+// translation thread (uncaught: abort). The memory is reserved, not touched, until code is written.
+static constexpr size_t kWalkerCodeBytes = 256_MB;
+static Xbyak::CodeGenerator g_srt_codegen(kWalkerCodeBytes);
 // bbport: shaders are translated on several threads; the walker code buffer is shared.
 static std::mutex g_srt_mutex;
 static const u8* g_srt_codegen_start = nullptr;
@@ -43,6 +48,12 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
     g_srt_codegen.db(ptr, size);
     g_srt_codegen.ready();
     return func_addr;
+}
+
+void WalkerCodeUsage(size_t& used, size_t& capacity) {
+    std::scoped_lock lock{g_srt_mutex};
+    used = g_srt_codegen.getSize();
+    capacity = kWalkerCodeBytes;
 }
 
 } // namespace Shader

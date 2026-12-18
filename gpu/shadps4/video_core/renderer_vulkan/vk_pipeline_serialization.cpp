@@ -611,6 +611,13 @@ void PipelineCache::WarmUpThread() {
                 num_pipelines.load(), num_total_pipelines, u32(stages.size()), threads, elapsed_ms(),
                 t_keys, t_shaders - t_keys, t_programs - t_shaders, elapsed_ms() - t_programs,
                 t_ready);
+    {
+        size_t used = 0, capacity = 0;
+        Shader::WalkerCodeUsage(used, capacity);
+        std::printf("Pipeline cache: SRT walker code after the preload: %.2f of %.0f MB\n",
+                    double(used) / 1048576.0, double(capacity) / 1048576.0);
+        std::fflush(stdout);
+    }
     // The driver's cache gets the entries this preload had to compile.
     if (driver_cache_loaded_size != DriverCacheSize()) {
         driver_cache_dirty.fetch_add(1);
