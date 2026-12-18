@@ -1,5 +1,13 @@
 # Uncharted Collection for macOS: release notes
 
+## 0.1.2
+
+Everything in the 0.1.1 and 0.1.0 notes below still applies.
+
+- **Crash after loading a save, once the shader cache had grown large, is fixed.** It was seen in Uncharted 2: the game
+  closed a few seconds after loading a save, and the log said "code is too big". Anyone who hit it can update and keep
+  their shader cache. There are no other changes.
+
 ## 0.1.1
 
 Everything in the 0.1.0 notes below still applies, except what they say about the slow first start.
