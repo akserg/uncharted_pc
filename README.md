@@ -15,9 +15,9 @@ x86-64 macOS. It runs under Rosetta 2, and graphics go through Vulkan on MoltenV
 No game has been finished on this port. State per game, from the
 [release notes](docs/macos/RELEASE-NOTES.md):
 
-- **Uncharted 1:** played from the start to "Showdown"; a steady 60 fps on an M4 Max apart from short freezes.
-- **Uncharted 2:** not played through; below 60 fps (about 29 and 49 fps in two measured scenes on an M4 Max).
-- **Uncharted 3:** played into chapter 18; below 60 fps in places, some cloth stays still, and it can crash, rarely.
+- **Uncharted 1:** a steady 60 fps on an M4 Max apart from short freezes.
+- **Uncharted 2:**  below 60 fps (about 29 and 49 fps in two measured scenes on an M4 Max).
+- **Uncharted 3:** below 60 fps in places, some cloth stays still, and it can crash, rarely.
 
 ## Download
 
