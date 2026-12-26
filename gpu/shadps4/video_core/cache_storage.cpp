@@ -436,6 +436,11 @@ static bool FolderCacheIsOurs(const std::filesystem::path& folder, std::string* 
         }
         const auto& path = entry.path();
         const auto name = path.filename().string();
+#ifdef __APPLE__
+        if (name == ".DS_Store") {
+            continue; // Finder writes it into any folder a player opens; it says nothing about the cache
+        }
+#endif
         if (name.starts_with(PackName) || name == "vulkan_driver.vkc" || name == "vulkan_driver.vkc.tmp" ||
             LooseBlobType(path) >= 0 || (path.extension() == ".tmp" && LooseBlobType(path.stem()) >= 0)) {
             continue;
