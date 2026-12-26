@@ -1,13 +1,21 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <shared_mutex>
 #include "bbport_frame_trace.h"
 #include <boost/container/small_vector.hpp>
 
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+
+namespace Vulkan {
+/// bbport: held shared while a pipeline is created in the pipeline cache, alone while the driver's cache data is
+/// read (vk_pipeline_cache.cpp).
+std::shared_mutex& PipelineCacheUse();
+} // namespace Vulkan
 
 namespace Vulkan {
 
@@ -23,8 +31,9 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     const auto debug_str = GetDebugString();
 
     // 64 lanes where the device has them, else the device's own size where the driver could pick another one (Intel).
-    const u32 subgroup_size =
-        instance.IsSubgroupSize64Supported() ? 64 : instance.FixedComputeSubgroupSize();
+    const u32 subgroup_size = instance.CanRequireSubgroupSize64(vk::ShaderStageFlagBits::eCompute)
+                                  ? 64
+                                  : instance.FixedComputeSubgroupSize();
     const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
         .requiredSubgroupSize = subgroup_size,
     };
@@ -110,9 +119,11 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
         .stage = shader_ci,
         .layout = *pipeline_layout,
     };
+    // bbport (Mevlock c7f067c3): through the pipeline binaries (vk_pipeline_binary.h; off: in the pipeline cache as
+    // before).
     BbFrameTrace::Scope pipe_trace{BbFrameTrace::Pipe};
     auto [pipeline_result, pipe] =
-        instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
+        PipelineBinaries::CreateCompute(instance, pipeline_cache, compute_pipeline_ci, preloading);
     ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create compute pipeline: {}",
                vk::to_string(pipeline_result));
     pipeline = std::move(pipe);

@@ -681,9 +681,9 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
     /* Claimed before the commit: host_commit may drop the lock while the page file grows. */
     blocks[slot] = (Block){start, size, type, 1};
     if (host_commit(start, size)) { blocks[slot].used = 0; write_unlock(); return NO_MEMORY; }
-    *out = (int64_t)start;
     ++allocations; live_bytes += size;
     write_unlock();
+    *out = (int64_t)start; /* guest memory: after unlocking (a GPU-tracked page faults while the GPU thread may wait for this lock) */
     printf("Runtime: direct allocation offset=0x%" PRIx64 ", size=%" PRIu64 " bytes, type=%d\n", start, size, type);
     return 0;
 }
@@ -822,14 +822,16 @@ static ABI int32_t release_flexible(void *address, uint64_t size) { return direc
 static ABI int32_t reserve_range(void **inout, uint64_t size, int flags, uint64_t alignment) {
     if (!alignment) alignment=PAGE;
     if (!inout || !size || size%PAGE || !valid_alignment(alignment)) return INVALID;
+    /* The guest's address in and out around the lock (as direct_map). */
+    void *where=*inout;
+    if (memory_log()) printf("Memory: reserve want=%p size=0x%" PRIx64 " flags=0x%x align=0x%" PRIx64 "\n",where,size,flags,alignment);
     write_lock();
-    if ((flags & MAP_FIXED_FLAG) && overlaps((uintptr_t)*inout,(uintptr_t)*inout+size,0)) {
+    if ((flags & MAP_FIXED_FLAG) && overlaps((uintptr_t)where,(uintptr_t)where+size,0)) {
         write_unlock(); return NO_MEMORY;
     }
-    if (memory_log()) printf("Memory: reserve want=%p size=0x%" PRIx64 " flags=0x%x align=0x%" PRIx64 "\n",*inout,size,flags,alignment);
-    int32_t result=place(inout,size,0,flags,alignment,KIND_RESERVED,0,0);
+    int32_t result=place(&where,size,0,flags,alignment,KIND_RESERVED,0,0);
     write_unlock();
-    if (!result) printf("Runtime: reserved virtual range %p, size=%" PRIu64 "\n", *inout, size);
+    if (!result) { *inout=where; printf("Runtime: reserved virtual range %p, size=%" PRIu64 "\n", where, size); }
     return result;
 }
 static int32_t protect_locked(uintptr_t start, uint64_t size, int prot, int type) {
@@ -1069,6 +1071,20 @@ void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalid
     flush_hooks();
 }
 /* Writes through the backing view; 0 when part of the range has no backing. */
+/* Every guest-visible byte of a small write stored once (God of War III port 6f5aa50, DarkIzuku, GPL-2.0): a small
+ * memcpy may use two overlapping stores (4-7 bytes as two 4-byte stores); a thread writing a GPU fence label that is
+ * preempted between them stored part of the label again after the guest had seen it and freed the block that held it
+ * (guest heap corruption). Up to 64 bytes go as aligned single stores; larger copies stay memcpy. */
+static void store_once(unsigned char *dst, const unsigned char *src, uint64_t n) {
+    if (n>64) { memcpy(dst,src,n); return; }
+    while (n) {
+        const uintptr_t at=(uintptr_t)dst;
+        if (n>=8 && !(at&7)) { uint64_t v; memcpy(&v,src,8); __atomic_store_n((uint64_t *)dst,v,__ATOMIC_RELEASE); dst+=8; src+=8; n-=8; }
+        else if (n>=4 && !(at&3)) { uint32_t v; memcpy(&v,src,4); __atomic_store_n((uint32_t *)dst,v,__ATOMIC_RELEASE); dst+=4; src+=4; n-=4; }
+        else if (n>=2 && !(at&1)) { uint16_t v; memcpy(&v,src,2); __atomic_store_n((uint16_t *)dst,v,__ATOMIC_RELEASE); dst+=2; src+=2; n-=2; }
+        else { __atomic_store_n(dst,*src,__ATOMIC_RELEASE); ++dst; ++src; --n; }
+    }
+}
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
     read_lock();
     int ok=1;
@@ -1076,7 +1092,7 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         size_t i=vma_index(at);
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
-        memcpy(backing_base+vmas[i].phys+(at-vmas[i].start),(const unsigned char *)data+(at-address),n);
+        store_once(backing_base+vmas[i].phys+(at-vmas[i].start),(const unsigned char *)data+(at-address),n);
         at+=n;
     }
     read_unlock();

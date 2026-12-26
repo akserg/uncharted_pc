@@ -18,6 +18,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/bbgpu.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -1232,6 +1233,140 @@ static void __attribute__((ms_abi)) u2_chapter_activate_us(uint64_t rdi, uint64_
     (void)rsi; (void)r14; (void)regs;
     u2_chapter_activate(rdi,image,0xa60460,u2_apply_settings_us,sizeof(u2_apply_settings_us));
 }
+/* U1: a guard on the render frame's per-collection visibility bits (Mevlock 24ea20a3; BB_U1_VIS_GUARD=0: off).
+ * A game-frame job (1.02 0x339b90) walks the drawable objects and, for each, looks up its background collection in the
+ * render frame's table (0x30 bytes an entry: +0xc flags, flags >> 2 = the bits' words; +0x20 the pointer to the bits)
+ * and tests the object's bit. On an RTX 3050 laptop (U1 chapter 22, the cargo ship) that pointer held two floats and
+ * the job's read through it stopped the game (CPU fault at 0x339ed2). Where the job loads the pointer (1.02 0x339e66,
+ * 1.00 0x3396d8) a pointer that is not 0 and not mapped game memory is loaded as 0 instead, the game's own "no
+ * visibility bits" case: the object is drawn this frame. The first ones are logged with the entry's bytes. */
+static int u1_vis_guard_on(void) {
+    static int on=-1;
+    if (on<0) { const char *v=getenv("BB_U1_VIS_GUARD"); on=!(v && v[0]=='0'); }
+    return on;
+}
+static const uint64_t u1_vis_zero=0;
+static atomic_uint u1_vis_guarded;
+static void u1_vis_guard(uintptr_t entry, uint64_t *base_reg, uint64_t offset, const char *version) {
+    if (!u1_vis_guard_on() || !runtime_memory_is_mapped(entry,0x30)) return;
+    uint32_t flags; uint64_t bits;
+    memcpy(&flags,(const void *)(entry+0xc),4);
+    memcpy(&bits,(const void *)(entry+0x20),8);
+    if (!bits) return; /* the game's own "none" */
+    uint64_t words=flags>>2;
+    if (!words) words=1;
+    if (words>0x40000) words=0x40000;
+    if ((bits&3)==0 && runtime_memory_is_mapped((uintptr_t)bits,words*4)) return;
+    /* the moved load reads [base + offset + 0x20]: point it at a zero */
+    *base_reg=(uint64_t)(uintptr_t)&u1_vis_zero-offset-0x20;
+    const unsigned n=atomic_fetch_add(&u1_vis_guarded,1)+1;
+    if (n==1 || (n&(n-1))==0) {
+        const unsigned char *e=(const unsigned char *)entry;
+        char hex[0x30*3+1];
+        for (int i=0;i<0x30;++i) snprintf(hex+3*i,4,"%02x ",e[i]);
+        printf("U1 visibility guard (%s): a collection's visibility bits pointer %#llx is not game memory: read as none "
+               "(the object is drawn this frame, no crash) [%u so far]; entry %#llx: %s\n",
+               version,(unsigned long long)bits,n,(unsigned long long)entry,hex);
+        fflush(stdout);
+    }
+}
+static void __attribute__((ms_abi)) u1_vis_load_102(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14,
+                                                    const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image; (void)r14;
+    RuntimeGuestRegs *r=(RuntimeGuestRegs *)regs;
+    u1_vis_guard((uintptr_t)(r->rax+r->rdx),&r->rax,r->rdx,"1.02"); /* mov rax, [rax + rdx + 0x20] */
+}
+static void __attribute__((ms_abi)) u1_vis_load_100(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14,
+                                                    const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image; (void)r14;
+    RuntimeGuestRegs *r=(RuntimeGuestRegs *)regs;
+    u1_vis_guard((uintptr_t)(r->rax+r->rcx),&r->rax,r->rcx,"1.00"); /* mov rdi, [rax + rcx + 0x20] */
+}
+
+/* U3: animated camera additives end at full weight: a one-frame camera snap (Mevlock 6685b50c; BB_CAMERA_ADDITIVE_FADE=0:
+ * off). The game's own bug, on PS4 too (the desert horse ride's sway, boats, vehicles). The additives (camera-shake.cpp,
+ * per player a table of 50 x 0x50) carry a weight (+0x24) the game moves toward its target at most 300/fade-in per
+ * second; a state change stops one with a 0.2 s fade (end = now + 60 ticks), but IsDone removes it as soon as the end
+ * time (+0x30) passes, while its weight is still ~1-2: the camera jumps by the whole remaining additive in one frame.
+ * At the per-frame removal loop (1.02 0x10217f6, 1.00 0x6b4d76) an additive taken out with a weight above 0 stays
+ * until its weight reaches 0: end time moved to now, the fade-in time set to the fade-out (else 0.2 s), its key (+8)
+ * cleared so a new start crossfades. After 3 s past its end it goes regardless. The table and clock globals are read
+ * from the game's own lea instructions (byte-checked) at each version's addresses. */
+static unsigned char *u3_cam_lea(unsigned char *image, uint64_t at, unsigned char rex, unsigned char modrm) {
+    if (image[at]!=rex || image[at+1]!=0x8d || image[at+2]!=modrm) return NULL;
+    int32_t d; memcpy(&d,image+at+3,4);
+    return image+at+7+d;
+}
+/* Uncharted 1's move offset rotation at high frame rates (BB_U1_MOVE_NORMALIZE=0: off). Its locomotion update
+ * (locoanimcontrol.cpp:735, 1.02 and 1.00 the same code: 0x7558b; its output's copy at 0x7f4a7) asserts that the move
+ * offset's rotation is a unit quaternion (|length - 1| < 0.001) and the game stops on it. At ~200 FPS the rotation of a
+ * frame's tiny step came out just off unit length (the PS4 runs the game at 60). Just before the check the quaternion
+ * (at +0x10 of the move offset, rax) is normalised in place when it is off by more than 0.0005, or made the identity
+ * when it is not finite or ~0: the same rotation, a unit one. The first ones are logged with their length. Hand port of
+ * Mevlock ac57b021. */
+static void u1_move_normalize(uint64_t rax, const char *site) {
+    static int on=-1;
+    if (on<0) { const char *v=getenv("BB_U1_MOVE_NORMALIZE"); on=!(v && v[0]=='0'); }
+    if (!on || !rax) return;
+    float *q=(float *)(uintptr_t)(rax+0x10);
+    const double len=sqrt((double)q[0]*q[0]+(double)q[1]*q[1]+(double)q[2]*q[2]+(double)q[3]*q[3]);
+    if (isfinite(len) && fabs(len-1.0)<0.0005) return;
+    static unsigned fixed;
+    const unsigned n=__atomic_add_fetch(&fixed,1,__ATOMIC_RELAXED);
+    if (n<=4 || (n&(n-1))==0)
+        printf("U1 move offset: a rotation of length %.6f before the unit check (%s): %s [%u so far]\n",len,site,
+               isfinite(len) && len>1e-6 ? "normalised" : "made the identity",n);
+    if (isfinite(len) && len>1e-6) {
+        const float k=(float)(1.0/len);
+        q[0]*=k; q[1]*=k; q[2]*=k; q[3]*=k;
+    } else {
+        q[0]=q[1]=q[2]=0.0f; q[3]=1.0f;
+    }
+}
+static void __attribute__((ms_abi)) u1_move_rotation_anim(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
+                                                         const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image_base; (void)r14;
+    u1_move_normalize(regs->rax,"locomotion update");
+}
+static void __attribute__((ms_abi)) u1_move_rotation_out(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
+                                                        const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image_base; (void)r14;
+    u1_move_normalize(regs->rax,"its output");
+}
+static void __attribute__((ms_abi)) u3_camera_additive(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
+                                                       const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi;
+    static int ready, on;
+    static unsigned char *table, *clock_ptr;
+    if (!ready) {
+        ready=1;
+        const char *v=getenv("BB_CAMERA_ADDITIVE_FADE");
+        static const uint64_t sites[2][2]={{0x10217ce,0x102332d},{0x6b4d4e,0xe6461c}}; /* 1.02, 1.00: table lea, clock lea */
+        unsigned char *image=(unsigned char *)(uintptr_t)image_base;
+        for (int i=0;i<2 && !table;++i) { /* (only U3 has the hooked bytes; its image is over 0x1500000 bytes) */
+            unsigned char *t=u3_cam_lea(image,sites[i][0],0x4c,0x3d), *k=u3_cam_lea(image,sites[i][1],0x48,0x05);
+            if (t && k) { table=t; clock_ptr=k; printf("U3 camera additives: fade-out fix on (%s)\n",i ? "1.00" : "1.02"); }
+        }
+        on=table && !(v && v[0]=='0');
+        if (!table) printf("U3 camera additives: fade-out fix unavailable (globals not found)\n");
+        fflush(stdout);
+    }
+    if (!on || !(regs->rax&0xff) || r14>3) return;   /* not done, or not a player */
+    unsigned char *const *clk=(unsigned char *const *)(clock_ptr+0x18);
+    if (!*clk) return;
+    const int32_t now=*(const int32_t *)(*clk+0x94);
+    unsigned char *e=table+r14*0xfa0+regs->rbx;     /* the entry IsDone was asked about */
+    float w; int32_t end, fin, fout;
+    memcpy(&w,e+0x24,4); memcpy(&end,e+0x30,4); memcpy(&fin,e+0x34,4); memcpy(&fout,e+0x38,4);
+    if (!(w>1e-4f) || now-end>900) return;          /* faded out (or stuck 3 s): the game removes it */
+    if (end>now) { end=now; memcpy(e+0x30,&end,4); } /* a one-shot at its last frame: fade from now */
+    if (fin<=0) { fin=fout>0 ? fout : 60; memcpy(e+0x34,&fin,4); }
+    memset(e+8,0,4);                                 /* retired: a new start of it is a new additive */
+    ((RuntimeGuestRegs *)regs)->rax&=~(uint64_t)0xff; /* not done yet */
+    static int said;
+    if (!said) { said=1; printf("U3 camera additives: one ended at weight %.2f: fading it out first (logged once)\n",(double)w); fflush(stdout); }
+}
+
 static void __attribute__((ms_abi)) heap_check_hook(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14,
                                                          const RuntimeGuestRegs *regs) {
     (void)rsi; (void)image; (void)r14; (void)regs;
@@ -1239,6 +1374,14 @@ static void __attribute__((ms_abi)) heap_check_hook(uint64_t rdi, uint64_t rsi, 
 }
 
 static const RuntimeGuestCallback guest_callbacks[]={
+    /* Checkpoint jumps (runtime_checkpoint.c, Mevlock's): the menu manager's per-frame update, where the Dev Menu runs
+     * its task jumps; each release's own address (the prologue is not unique in the image), its bytes checked. */
+    {"U1 checkpoint jumps (EU)","@e8f60 55 48 89 e5 41 57 41 56 41 54 53 48 81 ec 80 00 00 00 49 89 fe 4c 8b 3d",0x0,21,runtime_checkpoint_frame_u1_eu,NULL},
+    {"U1 checkpoint jumps (1.02)","@e9050 55 48 89 e5 41 57 41 56 41 54 53 48 81 ec 80 00 00 00 49 89 fe 4c 8b 3d",0x0,21,runtime_checkpoint_frame_u1_us,NULL},
+    {"U2 checkpoint jumps (EU)","@1cd800 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 78 49 89 fe 4c 8b 25",0x0,20,runtime_checkpoint_frame_u2_eu,NULL},
+    {"U2 checkpoint jumps (1.02)","@4b43f0 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec d8 00 00 00 49 89 fd 4c 8b 25",0x0,23,runtime_checkpoint_frame_u2_us,NULL},
+    {"U3 checkpoint jumps (EU)","@6cbdb0 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 78 49 89 ff 48 8d 1d",0x0,20,runtime_checkpoint_frame_eu,NULL},
+    {"U3 checkpoint jumps (1.02)","@103ff10 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec c8 00 00 00 49 89 fe 48 8d 05",0x0,23,runtime_checkpoint_frame_us,NULL},
     /* U1 follow camera, build 100 */
     {"U1 follow camera (mouse)",
       "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 28 01 00 00 "
@@ -1421,6 +1564,24 @@ static const RuntimeGuestCallback guest_callbacks[]={
     {"Constant tables written before the fill (red zone)",
       "55 41 57 41 56 41 55 41 54 53 49 b9 00 24 00 0d 10 00 00 00 48 c7 07 00 00 00 00 45 31 f6",
       0x0, 5, constant_table_pretouch, NULL},
+    /* U3 camera additive fade-out (Mevlock 6685b50c): the removal loop after IsDone, mov ecx,[r13+r14*4];
+     * test al,al move to the thunk (the same bytes in 1.02 and 1.00; one match in the EU 1.00 U3 executable). */
+    /* vmovaps xmm0, [rax+0x10]; vmovaps [rbp-0x50 / -0x70], xmm0; lea rdi, [rbp-0x50 / -0x70]; call IsNormal (the
+     * output's code is there twice: the one at 0x7f4a7 by its call) */
+    {"U1 move offset rotation normalised before its check","c5 f8 28 40 10 c5 f8 29 45 b0 48 8d 7d b0 e8",0x0,5,u1_move_rotation_anim,NULL},
+    {"U1 move offset rotation normalised before its check (output)","c5 f8 28 40 10 c5 f8 29 45 90 48 8d 7d 90 e8 46 55 49 00 84 c0",0x0,5,u1_move_rotation_out,NULL},
+    {"U3 camera additive fade-out",
+      "43 8b 4c b5 00 84 c0 74 73",
+      0x0, 7, u3_camera_additive, NULL},
+    /* U1 visibility bits guard (Mevlock 24ea20a3): the bits pointer's load moves to the thunk.
+     * 1.02: mov rax, [rax+rdx+0x20]; mov [rbp-0x78], rax; shr ecx, 2. 1.00: mov rdi, [rax+rcx+0x20]; mov rbx, r8;
+     * mov r8, r11 (one match in the EU 1.00 eboot, none in U2/U3). */
+    {"U1 visibility bits guard",
+      "48 8b 44 10 20 48 89 45 88 c1 e9 02",
+      0x0, 5, u1_vis_load_102, NULL},
+    {"U1 visibility bits guard",
+      "48 8b 7c 08 20 4c 89 c3 4d 89 d8",
+      0x0, 5, u1_vis_load_100, NULL},
     /* Particle run grouping, build 102 */
     {"Particle run grouping bounds from registers (red zone)",
       "4c 8b 27 48 8b 4c 24 f8 4a 8d 1c 31 4c 8b 7c 24 f0 49 29 f7",

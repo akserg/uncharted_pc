@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <cstdio>
 #include "common/alignment.h"
 #include "shader_recompiler/info.h"
@@ -78,10 +79,24 @@ void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info
         return;
     }
     const u32 sink = Common::AlignUp(size, sizeof(u64));
-    // bbport (macOS): Metal refuses a pipeline whose threadgroup memory is over the device limit
-    // (32 KiB; a Uncharted 1 shader allocates all of it, and the sink made it 32776 bytes). Without
-    // room for the sink and the wave64 scratch behind it, loads are still checked, while writes and
-    // atomics stay as they were before this pass. MoltenVK only (shared_views_do_not_alias).
+    // The sink must fit under the device's limit (BilalReloaded's 0.8.4, via Mevlock 6d380014): a shader at the
+    // limit (U2 9bd0e806 uses 32 KiB; some GPUs allow exactly 32 KiB) would otherwise declare more shared memory
+    // than the device has. Such a shader keeps its accesses unchecked, as before the pass. NVIDIA (48 KiB) is never
+    // near it.
+    if (!profile.shared_views_do_not_alias && profile.max_shared_memory_size != 0 &&
+        u64(sink) + sizeof(u64) > profile.max_shared_memory_size) {
+        static std::atomic<u32> reported{0};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
+            std::printf("GPU: cs %016llx: %u bytes of LDS leave no room for the bounds check's sink under the "
+                        "device's %u: not checked\n",
+                        static_cast<unsigned long long>(program.info.pgm_hash), size,
+                        profile.max_shared_memory_size);
+        }
+        return;
+    }
+    // bbport (macOS): MoltenVK only (shared_views_do_not_alias). Metal refuses a pipeline whose threadgroup
+    // memory is over the device limit (32 KiB). The room needed also counts the wave64 scratch behind the sink,
+    // and a shader without that room keeps its loads checked (writes and atomics stay as before the pass).
     const auto& cs = runtime_info.hw.cs;
     const u32 num_threads = cs.workgroup_size[0] * cs.workgroup_size[1] * cs.workgroup_size[2];
     const u32 wave_scratch =

@@ -20,8 +20,10 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "bbport_exposure_fix.h"
 #include "bbport_focus_fix.h"
 
 namespace Serialization {
@@ -32,7 +34,8 @@ namespace Serialization {
 // workgroups larger than a wave (WaveLdsBarriers: bit 7, so BB_WAVE_LDS_BARRIERS=0 rebuilds too)
 // and SharedMemoryRangePass (LdsOutOfRange: bit 6, BB_LDS_RANGE=0). Umar-Qayyum-dev's builds used
 // 10-13 for these changes on an older base: 14 keeps their caches apart. 15: bounded V_MOVREL
-// windows (MovRelWindow, U2 tiled lighting).
+// windows (MovRelWindow, U2 tiled lighting). 16: Mevlock's translation fixes (IMAGE_SAMPLE_CD derivatives,
+// V_RCP_LEGACY_F32 sign, V_CVT_PKRTZ_F16_F32 saturation, wave64 ballot halves, float atomic min/max, permutations).
 #ifdef __APPLE__
 // bbport macOS: LDS without aliased views (shared_single_u32), bit 5; LDS barriers on MoltenVK
 // (needs_lds_barriers), bit 31; buffer range checks in compute shaders (emulate_buffer_bounds), bit 30.
@@ -41,7 +44,7 @@ static constexpr u32 PlatformShaderBits = (1u << 5) | (1u << 30) | (1u << 31);
 static constexpr u32 PlatformShaderBits = 0u;
 #endif
 static u32 ShaderBinaryVersion() {
-    return 15u | PlatformShaderBits | (u32(Shader::LdsOutOfRange()) << 6) | (u32(Shader::WaveLdsBarriers()) << 7) |
+    return 16u | PlatformShaderBits | (u32(Shader::LdsOutOfRange()) << 6) | (u32(Shader::WaveLdsBarriers()) << 7) |
            (Shader::ReadConstWindowDwords() << 8);
 }
 static constexpr u32 ShaderMetaVersion = 8u; // bbport: InfoPersistent::cs_split_eligible
@@ -157,6 +160,11 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     spec.Deserialize(ar);
     info.Deserialize(ar);
 
+    // bbport (Mevlock 9bccde1a): a meta shorter than its fields (Serialization::Archive::Failed): stale,
+    // translated again, never an assert at every start.
+    if (ar.Failed()) {
+        return false;
+    }
     fetch_shader_data = spec.fetch_shader_data;
     return true;
 }
@@ -296,6 +304,40 @@ void PipelineCache::WarmUpThread() {
     Common::SetCurrentThreadName("bb:PipelineWarm");
     BbThreads::MakeBelowNormal();
     auto& db = Storage::DataBase::Instance();
+    // bbport (shaders.pack, Mevlock d8baddea): the first start after the update moves the old cache (one file per
+    // blob, often tens of thousands) into the pack, before anything reads the cache; once, as long as an old start's
+    // reading took. Before the preload's clock starts. What this build stores: a meta's two version fields, a key's
+    // version field, the shader profile (the "device" blob beside it is the GPU tag, which the folder name already is).
+    // Always called: with nothing to move it removes what an earlier move's cleanup left (cut short by an exit).
+    {
+        Storage::DataBase::CacheVersions versions;
+        versions.marker_words = "cache " + std::to_string(Serialization::ShaderBinaryVersion()) + "." +
+                                std::to_string(Serialization::ShaderMetaVersion) + "." +
+                                std::to_string(Serialization::PipelineKeyVersion);
+        versions.current = [this](Storage::BlobType type, const std::vector<u8>& data) {
+            u32 head[2]{};
+            std::memcpy(head, data.data(), std::min(data.size(), sizeof(head)));
+            switch (type) {
+            case Storage::BlobType::ShaderMeta:
+                return data.size() >= 8 && head[0] == Serialization::ShaderMetaVersion &&
+                       head[1] == Serialization::ShaderBinaryVersion();
+            case Storage::BlobType::PipelineKey:
+                return data.size() >= 4 && head[0] == Serialization::PipelineKeyVersion;
+            case Storage::BlobType::ShaderProfile:
+                return data.size() != sizeof(profile) || std::memcmp(data.data(), &profile, sizeof(profile)) == 0;
+            default:
+                return true;
+            }
+        };
+        u32 shown = 0;
+        db.MoveFolderCache(versions, [&shown](u32 done, u32 total) {
+            if (total && done * 10 / total != shown) { // a log line every 10 %
+                shown = done * 10 / total;
+                std::printf("Shader cache: moving into shaders.pack: %u of %u files\n", done, total);
+                std::fflush(stdout);
+            }
+        });
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const auto elapsed_ms = [&] {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
@@ -364,6 +406,7 @@ void PipelineCache::WarmUpThread() {
             LOG_WARNING(Render,
                         "Pipeline cache isn't compatible with current system: rebuilding it");
             db.Clear();
+            PipelineBinaries::CacheCleared(); // this driver's tag saved again (vk_pipeline_binary.h)
             db.FinishPreload();
             write_profile();
             compatible = false;
@@ -399,8 +442,7 @@ void PipelineCache::WarmUpThread() {
         pldata.Read(version);
         if (version != Serialization::PipelineKeyVersion) {
             // A key of an older cache layout can never load again: drop it.
-            std::error_code ec;
-            std::filesystem::remove(db.Directory() / (names[i] + ".key"), ec);
+            db.Remove(Storage::BlobType::PipelineKey, names[i]);
             return;
         }
         u32 is_compute{};
@@ -413,6 +455,11 @@ void PipelineCache::WarmUpThread() {
         } else {
             entry.gkey.Deserialize(ar);
             entry.gsdata.Deserialize(ar);
+        }
+        if (ar.Failed()) {
+            // Shorter than a key (Mevlock 9bccde1a): it can never load, dropped as an old layout is.
+            db.Remove(Storage::BlobType::PipelineKey, names[i]);
+            return;
         }
         entry.parsed = true;
     });
@@ -451,7 +498,8 @@ void PipelineCache::WarmUpThread() {
         std::optional<Shader::Gcn::FetchShaderData> unused;
         if (!LoadShaderMeta(meta_ar, stage.program->info, unused, stage.spec, stage.perm_idx) ||
             Shader::Backend::SPIRV::IsForcedShader(stage.program->info.pgm_hash) ||
-            BbFocusFix::FocusCentreShader(stage.program->info.pgm_hash)) {
+            BbFocusFix::FocusCentreShader(stage.program->info.pgm_hash) ||
+            BbExposureFix::ExposureShader(stage.program->info.pgm_hash)) {
             stage.program.reset();
             return;
         }
@@ -618,6 +666,7 @@ void PipelineCache::WarmUpThread() {
                     double(used) / 1048576.0, double(capacity) / 1048576.0);
         std::fflush(stdout);
     }
+    PipelineBinaries::PrintStats("preload");
     // The driver's cache gets the entries this preload had to compile.
     if (driver_cache_loaded_size != DriverCacheSize()) {
         driver_cache_dirty.fetch_add(1);
@@ -625,6 +674,8 @@ void PipelineCache::WarmUpThread() {
 }
 
 void PipelineCache::Sync() {
+    PipelineBinaries::PrintStats("this session");
+    Storage::DataBase::Instance().PrintWriteStats();
     Storage::DataBase::Instance().Close();
 }
 } // namespace Vulkan
@@ -645,7 +696,7 @@ bool Info::Deserialize(Serialization::Archive& ar) {
     info.Read(this, sizeof(Shader::InfoPersistent));
     info.Read(flattened_ud_buf);
 
-    return srt_info.Deserialize(ar);
+    return srt_info.Deserialize(ar) && !ar.Failed();
 }
 
 void Gcn::FetchShaderData::Serialize(Serialization::Archive& ar) const {
@@ -684,11 +735,18 @@ bool PersistentSrtInfo::Deserialize(Serialization::Archive& ar) {
     srt.Read(this, sizeof(*this));
 
     if (walker_func_size) {
+        // bbport (Mevlock 9bccde1a): the walker's code is copied from the archive: never more than it holds.
+        if (!ar.Has(walker_func_size)) {
+            ar.Fail();
+            walker_func_size = 0;
+            walker_func = nullptr;
+            return false;
+        }
         walker_func = RegisterWalkerCode(ar.CurrPtr(), walker_func_size);
         ar.Advance(walker_func_size);
     }
 
-    return true;
+    return !ar.Failed();
 }
 
 void StageSpecialization::Serialize(Serialization::Archive& ar) const {
@@ -721,6 +779,11 @@ bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
 
     std::string bits{};
     spec.Read(bits);
+    // bbport (Mevlock 9bccde1a): std::bitset throws on any character but 0 and 1 (a damaged meta): failed instead.
+    if (!std::ranges::all_of(bits, [](char c) { return c == '0' || c == '1'; })) {
+        ar.Fail();
+        return false;
+    }
     bitset = std::bitset<MaxStageResources>(bits);
 
     u64 fetch_data_size{};

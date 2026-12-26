@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <csetjmp>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <ranges>
 #include <string>
@@ -31,10 +33,12 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "bbport_exposure_fix.h"
 #include "bbport_focus_fix.h"
 
 namespace Vulkan {
@@ -380,6 +384,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         auto& db = Storage::DataBase::Instance();
         db.SetDeviceTag(fmt::format("{:04x}-{:04x}", instance.GetVendorID(), instance.GetDeviceID()));
         db.Open();
+        // bbport (Mevlock c7f067c3): the driver's own pipeline binaries in the shader pack (AMD warm start;
+        // vk_pipeline_binary.h): the stored ones are checked against this driver before any pipeline is made.
+        PipelineBinaries::Setup(instance);
         // Not warm until StartWarmUp has run and finished: nothing may select pipelines before.
         warm_done.store(false, std::memory_order_release);
         // bbport macOS: not with MoltenVK. Its blob is the Metal source of every shader it ever saw (also
@@ -454,8 +461,18 @@ PipelineCache::~PipelineCache() {
     }
 }
 
+// bbport (Mevlock f1a466fd; GR2port 25bb2acc): vkGetPipelineCacheData is not called while a pipeline is being
+// created in the cache (the creations hold this shared, the read alone; creations do not wait for each other). The
+// Vulkan spec asks no such ordering, but Intel's driver faulted in it while another thread added a pipeline. Here
+// the save (every 20 s and at the exit) reads it while the preload, the workers and the GPU thread create pipelines.
+std::shared_mutex& PipelineCacheUse() {
+    static std::shared_mutex use;
+    return use;
+}
+
 size_t PipelineCache::DriverCacheSize() {
     size_t size = 0;
+    std::unique_lock use{PipelineCacheUse()};
     if (pipeline_cache && instance.GetDevice().getPipelineCacheData(*pipeline_cache, &size,
                                                                    nullptr) != vk::Result::eSuccess) {
         return 0;
@@ -470,15 +487,46 @@ void PipelineCache::SaveDriverCache() {
     }
     std::scoped_lock lock{driver_cache_mutex};
     driver_cache_dirty.store(0);
-    auto [result, data] = instance.GetDevice().getPipelineCacheData(*pipeline_cache);
-    if (result != vk::Result::eSuccess || data.empty()) {
+    // bbport (Mevlock 6e1f651c): the data goes into a buffer allocated without throwing (the cache can be over
+    // 150 MiB; vulkan-hpp's vector threw std::bad_alloc when Windows had no commit left and the game ended). With no
+    // memory the save is made at the next round. The size is asked first, the buffer allocated, then the data read
+    // with pipeline creation held off (a cache that grew in between is asked again).
+    const vk::Device device = instance.GetDevice();
+    std::unique_ptr<char[]> data;
+    size_t size = 0;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        size_t want = DriverCacheSize();
+        if (want == 0) {
+            return;
+        }
+        want += want / 16;
+        data.reset(new (std::nothrow) char[want]);
+        if (!data) {
+            std::printf("Pipeline cache: no memory to save the driver's cache data (%llu KiB), next round\n",
+                        static_cast<unsigned long long>(want / 1024));
+            driver_cache_dirty.store(1);
+            return;
+        }
+        size = want;
+        std::unique_lock use{PipelineCacheUse()};
+        const vk::Result result = device.getPipelineCacheData(*pipeline_cache, &size, data.get());
+        use.unlock();
+        if (result == vk::Result::eSuccess && size != 0) {
+            break;
+        }
+        size = 0;
+        if (result != vk::Result::eIncomplete) {
+            return;
+        }
+    }
+    if (size == 0) {
         return;
     }
     auto temp = driver_cache_path;
     temp += ".tmp";
     {
         std::ofstream file{temp, std::ios::binary | std::ios::trunc};
-        if (!file.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) {
+        if (!file.write(data.get(), std::streamsize(size))) {
             return;
         }
     }
@@ -1183,8 +1231,7 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
             ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
                        "Vertex attribute binding count exceeded limit: {} >= {}", vertex_binding,
                        MaxVertexBufferCount);
-            key.vertex_buffer_formats[vertex_binding++] =
-                Vulkan::LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+            key.vertex_buffer_formats[vertex_binding++] = Vulkan::LiverpoolToVK::VertexInputFormat(buffer);
         }
     }
 
@@ -1228,9 +1275,11 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
         module = CompileSPV(spv, instance.GetDevice());
     }
 
-    // bbport: the autofocus fix is translated each run (BB_FOCUS_FIX=0 turns it off).
+    // bbport: the autofocus and exposure fixes are translated each run (BB_FOCUS_FIX=0 /
+    // BB_EXPOSURE_FIX=0 turn them off).
     if (!Shader::Backend::SPIRV::IsForcedShader(info.pgm_hash) &&
-        !BbFocusFix::FocusCentreShader(info.pgm_hash)) {
+        !BbFocusFix::FocusCentreShader(info.pgm_hash) &&
+        !BbExposureFix::ExposureShader(info.pgm_hash)) {
         RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
     }
 

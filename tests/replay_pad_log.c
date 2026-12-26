@@ -31,6 +31,16 @@ void bbgpu_prompts_controller(int device) { (void)device; }
 void bbgpu_input_sample(void) {}
 int runtime_heap_check_ms(void) { return 0; }
 void runtime_heap_check_on_call(uint64_t heap) { (void)heap; }
+#define RUNTIME_CHECKPOINT_STUB(fn) \
+    void __attribute__((ms_abi)) fn(uint64_t a, uint64_t b, uint64_t c, uint64_t d, const RuntimeGuestRegs *r) { (void)a; (void)b; (void)c; (void)d; (void)r; }
+/* runtime_pad.c's hook table and U1 guard name these (runtime_checkpoint.c, runtime_memory.c). */
+RUNTIME_CHECKPOINT_STUB(runtime_checkpoint_frame_eu)
+RUNTIME_CHECKPOINT_STUB(runtime_checkpoint_frame_us)
+RUNTIME_CHECKPOINT_STUB(runtime_checkpoint_frame_u1_eu)
+RUNTIME_CHECKPOINT_STUB(runtime_checkpoint_frame_u1_us)
+RUNTIME_CHECKPOINT_STUB(runtime_checkpoint_frame_u2_eu)
+RUNTIME_CHECKPOINT_STUB(runtime_checkpoint_frame_u2_us)
+int runtime_memory_is_mapped(uintptr_t address, uint64_t size) { (void)address; (void)size; return 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) { (void)table; (void)count; (void)name; return 0; }
 
 typedef struct { int raw[4]; int cx, cy; } Sample;
