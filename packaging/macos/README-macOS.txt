@@ -77,9 +77,12 @@ CONTROLS
   L3 / R3                Left Shift / V          stick clicks
   Pause (Options)        Esc or Return           Options / Start
   D-pad                  arrows, mouse wheel     d-pad
-  Settings overlay       F10 or Insert           L3 + R3
+  In-game menu           F10 or Insert           L3 + R3
   Free the mouse         hold Left Option
   Re-centre the sticks   F9                      LB + RB + right-stick click, 1 s
+
+  The in-game menu has Saves (load one, or copy the game in play to a new
+  save) and Checkpoints (jump to any one; your own save stays as it was).
 
   On a MacBook press fn with F9/F10. The first click in the window, or W/A/S/D,
   captures the mouse.
@@ -97,8 +100,10 @@ KNOWN LIMITS
     its rest pose for a frame: those cloth shaders are skipped to avoid a crash.
   - Uncharted 3 can crash occasionally, seen after 12 minutes or more of play.
     The cause is not found and could not be reproduced.
-  - Short hitches in all games. The first start after updating rebuilds the
-    shader cache, with more of them. No FSR 4, DLSS or XeSS.
+  - A checkpoint jump to a far level can take a minute or two to arrive.
+  - Short hitches in all games. The first start after updating deletes the old
+    shader cache and builds a new one, so expect more of them for a while.
+    No FSR 4, DLSS or XeSS.
 
 SOURCE CODE AND LICENSES
   https://github.com/akserg/uncharted_pc (branch macos). License texts of the
