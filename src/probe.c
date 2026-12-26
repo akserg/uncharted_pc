@@ -1832,7 +1832,7 @@ static int64_t cf_done_off;   /* the taken job's completion in the worker loop's
  * 15 is set, else no worker): -1 when it is none. */
 static int64_t cf_worker_index(void) {
     uint64_t tcb;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__) /* bbport macOS: the guest TCB is in a pthread TSD slot (gs); fs is 0 */
     { const uint64_t slot=runtime_thread_tcb_offset(); __asm__ volatile("mov %%gs:(%1),%0" : "=r"(tcb) : "r"(slot)); }
 #else
     __asm__ volatile("mov %%fs:0,%0" : "=r"(tcb));
