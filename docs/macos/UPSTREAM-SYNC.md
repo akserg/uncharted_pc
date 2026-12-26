@@ -110,3 +110,94 @@ reached the presenter line and ran at 60 fps with no `mvk-error`.
   cloth solvers or U2's black guns with `BB_U2_FAST=1`.
 - Upstream's pipeline cache probably has the same stale-key problem on other platforms; the fix here is macOS only.
 - The first start after this merge rebuilds the shader cache, so it stutters until the cache is warm again.
+
+## Sync 2 (2026-12-26)
+
+Range: `8b6877b..ba90f22` (0.3.16 to 0.3.17), merged on branch `macos-sync2`.
+
+| Commit | What |
+|---|---|
+| `dbc6f4d` | merge, with stubs for the two pad tests. Alone it crashes Uncharted 1 at start; take it with `15e201f` |
+| `15e201f` | `cf_worker_index` reads the guest TCB through `gs` on macOS (the Uncharted 1 start segfault) |
+| `6b7fd9e` | a `.DS_Store` in the cache folder no longer blocks the old-cache clean-up |
+
+### Conflicts (12 places, 9 files)
+
+| File | Resolution |
+|---|---|
+| `shared_memory_range_pass.cpp` (1) | upstream's `#include <atomic>` |
+| `shared_memory_range_pass.cpp` (2) | our LDS logic on MoltenVK, upstream's elsewhere |
+| `vk_compute_pipeline.cpp` (1) | both includes |
+| `vk_compute_pipeline.cpp` (2) | upstream's code, our frame trace scope before it |
+| `vk_graphics_pipeline.cpp` | upstream's `PipelineBinaries::CreateGraphics`, our trace scope before it |
+| `vk_pipeline_serialization.cpp` (1) | upstream's version 16 plus our macOS bits |
+| `vk_pipeline_serialization.cpp` (2) | both log lines |
+| `vk_rasterizer.cpp` | our `#endif` and upstream's vertex stride call |
+| `bbport_overlay.cpp` | upstream's new menu; our F10 handling is kept |
+| `runtime.h` | both sets of declarations |
+| `runtime_mutex.c` | upstream's zeroed block, from our low allocator |
+| `runtime_pad.c` | upstream's block, then our heap check hook |
+
+### Review of upstream changes that touch macOS code
+
+| Change | On macOS | Done |
+|---|---|---|
+| `77ae383` LDS sink | not equivalent to ours: ignores wave scratch and drops load checks | ours kept on MoltenVK |
+| `41009c8` ballot | used by our wave32 lowering | merged; no visible cloth change claimed |
+| `9faefc9` 64-lane subgroups | MoltenVK has none | no change |
+| `903d4b1` single stores up to 64 bytes | could in principle be the U3 heap writer; not shown | merged |
+| `52bb602`, `4e2646d`, `24889c7`, `52e4006`, `4db835b` cache | works | 256 MB walker buffer and warnings kept |
+| `7f8863e`, `c840796` pipeline binaries | MoltenVK lacks the extension; logged as off | nothing |
+| `fee2c06` hooks keep registers | hooks install and run | nothing |
+| `a20861a`..`aacf9ef` menu | works: pages, a save copy, checkpoint jumps (U1, U2, U3) | F10, Insert, L3 + R3; no clash with F8, F9 |
+| `96c0bdc` TSC measurement | portable code; accuracy under Rosetta not verified | nothing |
+| `b3ee790` job counters | Uncharted 1 segfaulted at start | `15e201f` |
+| mutexes, rwlocks, thread keys, file reads, `ede916e` | no problem seen | nothing |
+| `0711914`, `576f9bb`, `f849820`/`5dca06d`, `019238f` hooks | the U1 ones install; one "(output)" variant is not found on 1.02 | nothing |
+| `f633f4c` exposure fix | portable shader change | nothing |
+| `ad1b066` vertex stride 0 | behaviour on MoltenVK not verified | nothing |
+
+### `run.sh`
+
+No changes: upstream added no per-game defaults.
+
+### Verification
+
+All runs on copies of the user data.
+
+| Run | Result |
+|---|---|
+| Gate, with both fixes | pass |
+| U1 bench route, 1 run (`/check bench m7-sync2b`) | 59.98 fps, p99 16.69 ms, process CPU 230 % (reference 216 %; early-submit runs of sync 1: 214-225 %), peak 11407 MB |
+| First start of the packaged app on the owner's data | "Preparing the game" panel from 6.8 to 12.1 s, first frame at 11.8 s after `open`; 18647 old cache files removed in 0.7 s |
+| U1 gameplay of that start, minutes 1 to 5 | frames over 34 ms: 6, 7, 4, 4, 1 (3 over 100 ms in minute 1, worst 417 ms). Frames over 33 ms, which includes single missed vblanks: 20, 10, 10, 184, 337 |
+| The same counts on the warm bench route (209 s) | 0 over 34 ms, 4 over 33 ms |
+| U2 war zone ("Urban Warfare"), about 11 minutes over 6 checkpoints, then 2 restarts | `shaders.pack` 35 MB, 847 of 851 pipelines preloaded in 1.6 s, "SRT walker code after the preload: 4.89 of 256 MB", first frame after 2.7 and 2.6 s. Footprint 13.6 GB at the end of play |
+| U2 speed, war-zone route, four passes | 45.5/47.8/47.6/45.0 fps before the merge, 42.6/43.9/45.2/46.6 after; the ranges overlap |
+
+Minutes 4 and 5 of the first-start run were scripted movement after the recorded route had ended; their 33 ms frames
+were not investigated. The walker figure comes from a pack much smaller than the one that filled 32 MB in M7 round 15
+(4435 pipelines).
+
+### U3 with the cloth solvers on (`BB_SKIP_SHADERS= BB_GPU_MERGE=1`)
+
+- Jackets and satchel looked right; awnings and scarf were not seen well enough to judge.
+- No NaN downloads in 180 s at the market, in any of three runs.
+- Soak of 31.4 minutes with the heap checker: 0 corruptions, 0 crashes. Laps 3 and 4 of 14 stayed in the menu; its 265
+  spike detections are not reviewed.
+- One desert run, after a market visit, had a large brown triangle flashing beside Drake on alternate frames for about
+  a minute. Two later runs without the market visit and the default settings had none. Two more runs in the same order
+  (market, then desert) did not reproduce it: 0 spikes in 6 x 30 s of desert each. The shader or draw is not known.
+
+**Decision: the default stays** (the four solvers skipped, GPU merge off).
+
+### Package
+
+The zip is built from the tree with the docs commit; see the release for its name and checksum.
+
+### Open points
+
+- TSC measurement accuracy under Rosetta: not verified.
+- Vertex stride 0 on MoltenVK: not verified.
+- `903d4b1` has not been shown to be the U3 heap writer.
+- The brown triangle in U3 with the solvers on.

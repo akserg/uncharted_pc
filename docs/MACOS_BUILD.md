@@ -187,7 +187,7 @@ Add `BB_PERF_LOG=1` for a `PERF:` line (fps, frame times, memory) every 5 s.
 | L3 / R3 | Left Shift / V | stick clicks |
 | Pause menu (Options) | Esc or Return | Options / Start |
 | D-pad | arrow keys, mouse wheel | d-pad |
-| Settings overlay | F10 (fn+F10 on a MacBook) or Insert | L3 + R3 together |
+| In-game menu (settings, saves, checkpoints) | F10 (fn+F10 on a MacBook) or Insert | L3 + R3 together |
 | Free the mouse pointer | hold Left Option (Alt) | |
 | Re-centre the sticks | F9 (fn+F9 on a MacBook) | LB + RB + right-stick click, held 1 s |
 
@@ -235,6 +235,13 @@ once a second in `user/last_run.log`.
   with `BB_HEAP_CHECK=1` and send `user/last_run.log` (`HEAP CHECK: corruption` lines).
 - **Uncharted 3 triangles:** the dark triangles that flashed across the screen for single frames (desert chapter)
   are fixed (round 11). Other meshes may still flash.
+- **Shader cache after an update:** the cache is one file, `shaders.pack`. The first start of this build deletes the
+  loose cache files of an earlier build and begins with an empty pack, so expect stutter until it has filled.
+- **Checkpoint jumps** (in-game menu) to a far level can take a minute or two to arrive; the old scene keeps running
+  meanwhile (seen in Uncharted 3).
+- **Uncharted 3 with the cloth solvers on** (`BB_SKIP_SHADERS= BB_GPU_MERGE=1`): in one desert run a large brown
+  triangle flashed beside Drake on alternate frames for about a minute (sync 2); not reproduced in four later runs, two
+  of them in the same order (market, then desert).
 - **Games:** Uncharted 1 has been played from the start to "Showdown". Uncharted 2 has not been tested through.
   Uncharted 3 has been played into chapter 18; it has not been finished.
 - **Upscalers:** FSR 4, DLSS and XeSS are not available. FSR 3 is not part of the tested setup.

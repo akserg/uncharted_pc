@@ -1,5 +1,24 @@
 # Uncharted Collection for macOS: release notes
 
+## 0.2.0 (based on upstream 0.3.17)
+
+Everything in the 0.1.x notes below still applies, except what is said here.
+
+- **New in-game menu.** F10 (fn+F10 on a MacBook), Insert, or both stick clicks (L3 + R3). Pages: Picture, Display,
+  Saves, Checkpoints, Advanced. L1 / R1 or Page Up / Page Down change page; Esc or Circle closes.
+  - **Saves:** your saves for the running game. Load restarts the game into one; the game in play can be copied to a
+    new save. Nothing there writes over or deletes a save.
+  - **Checkpoints:** jump to any checkpoint. A jump plays on a practice copy, so your save stays as it was. A far jump
+    can take a minute or two to arrive.
+- **Upstream fixes**, among them a freeze at the start of some movies and cutscenes, and one-frame camera snaps in
+  Uncharted 3.
+- **Uncharted 1 start.** As merged, upstream 0.3.17 crashed when Uncharted 1 started on macOS; this release has the fix.
+- **The shader cache is one file now.**
+- **Updating: the first start deletes the old shader cache and builds a new one, so expect stutter for a while.** Saves
+  and settings stay.
+- **Known limits are unchanged:** Uncharted 3 cloth stays static (jackets, awnings, the satchel), and Uncharted 3 can
+  still crash, rarely (see Known limits of 0.1.1).
+
 ## 0.1.2
 
 Everything in the 0.1.1 and 0.1.0 notes below still applies.
