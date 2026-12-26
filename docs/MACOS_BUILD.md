@@ -1,5 +1,7 @@
 # Building and running on macOS (Apple Silicon)
 
+Just want to play? Start with the [README](../README.md): download, install, known issues and bug reports.
+
 ## 1. What this is
 
 The game is a PS4 program (x86-64 code). This port runs it inside an **x86_64 macOS build** of the loader

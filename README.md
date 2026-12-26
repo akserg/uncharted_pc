@@ -1,75 +1,135 @@
-# Uncharted: The Nathan Drake Collection for Windows
+# Uncharted: The Nathan Drake Collection for macOS (Apple Silicon)
 
-**Uncharted 1, 2 and 3 from the PS4 collection running natively on Windows 10 and 11, by [SuperMedo](https://github.com/Supermedo).** Mohammed Albarghouthi
+> [!WARNING]
+> **This is an unofficial hobby fork of [Supermedo/uncharted_pc](https://github.com/Supermedo/uncharted_pc) for Macs.
+> It is not the official project.**
+>
+> - **Windows and Linux users:** use [upstream](https://github.com/Supermedo/uncharted_pc).
+> - **Problems on a Mac:** report them [on this fork](https://github.com/akserg/uncharted_pc/issues), never to
+>   SuperMedo or in the issue channels of the upstream Discord.
 
-Same idea as my [Bloodborne port](https://github.com/Supermedo/bloodborne_pc): the original PS4 game
-code runs directly on your PC and the graphics are translated to Vulkan. Unpack the zip, start
-`Uncharted.exe`, pick your game folder, choose a game and press **PLAY**.
+This is [SuperMedo](https://github.com/Supermedo)'s native port of the PS4 Uncharted collection, built here for
+x86-64 macOS. It runs under Rosetta 2, and graphics go through Vulkan on MoltenVK (Metal). It comes as one app,
+**Uncharted Collection**, which asks for your game folder on first start and starts the collection menu.
 
-**[Download the latest version](https://github.com/Supermedo/uncharted_pc/releases/latest)** · **[Join the Discord](https://discord.gg/s3RgH6cRfJ)**
+No game has been finished on this port. State per game, from the
+[release notes](docs/macos/RELEASE-NOTES.md):
 
-> **No game files are included.** You need your own decrypted dump of the collection
-> (CUSA02343, CUSA02320, ...: the folder with eboot.bin, big2-ps4_Shipping.elf,
-> big3-ps4_Shipping.elf, sce_sys, u1data, u2data and u3data).
+- **Uncharted 1:** played from the start to "Showdown"; a steady 60 fps on an M4 Max apart from short freezes.
+- **Uncharted 2:** not played through; below 60 fps (about 29 and 49 fps in two measured scenes on an M4 Max).
+- **Uncharted 3:** played into chapter 18; below 60 fps in places, some cloth stays still, and it can crash, rarely.
+
+## Download
+
+**[Latest macOS release](https://github.com/akserg/uncharted_pc/releases/latest)** ·
+[Full release notes](docs/macos/RELEASE-NOTES.md) ·
+[Windows and Linux (upstream)](https://github.com/Supermedo/uncharted_pc)
+
+> **No game files are included.** You need your own decrypted dump of the collection, made from your own console and
+> copy. The folder layout is in [docs/macos/GAME_FILES.md](docs/macos/GAME_FILES.md).
 > This project is not affiliated with Sony Interactive Entertainment or Naughty Dog.
 
-## Features
+## This fork
 
-- All three games from one launcher: Drake's Fortune, Among Thieves and Drake's Deception.
-- 60 FPS like on PS4, or 120 FPS (higher rates are experimental).
-- Render resolution above 1080p (up to 3200x1800) and ultrawide aspect ratios: the games draw a real larger or wider picture, set in the launcher.
-- Anti-aliasing with TAA, AMD FSR 3.1, AMD FSR 4 or NVIDIA DLSS (DLAA).
-- Frame generation: AMD FSR 3 (any GPU) or NVIDIA DLSS (RTX 40 2x, RTX 50 up to 4x).
-- Keyboard, mouse and controller together, all remappable. Mouse look in U3.
-- Stereo, 5.1 or 7.1 sound: the games are told the real speaker layout (it follows the Windows setting, or pick it in the launcher).
-- Trophies: the games' own trophy lists in the launcher, and a notice in the game when you earn one.
-- Button prompts for keyboard and mouse, Xbox or PlayStation controllers; controller vibration settings.
-- Cheats page (infinite health and ammo per game), launcher languages, your own covers and Steam art.
-- A Fixes page for fixes that cost speed: Automatic turns each one on only where it helps.
-- Add to Steam and desktop shortcuts from the launcher, automatic updates.
+It is based on upstream **0.3.17**. All game-side work is upstream's and its contributors'. The macOS port adds:
+
+- **Rosetta 2 support:** the build for x86-64 macOS and a memory layout that works under Rosetta.
+- **MoltenVK workarounds** for what Vulkan on Metal does not provide or does differently.
+- **A Mac app:** the `.app` launcher and the packaging, with the libraries bundled.
+- **A controller stick fix:** a worn right stick that makes the camera creep is re-centred.
+- **A heap checker** for diagnosing the Uncharted 3 crash (`BB_HEAP_CHECK=1`, off by default).
+
+Some fixes found on the way may matter upstream too. They have not been built or tested on Windows or Linux:
+
+- **Shared-memory (LDS) barriers on 32-lane GPUs:** upstream's barriers, turned on for MoltenVK as well. Apple GPUs
+  run a 64-thread group as two halves of 32.
+- **Range checks on compute shader buffers** where the driver lacks `robustBufferAccess2`, as MoltenVK does.
+- **A larger SRT walker code buffer** (256 MB instead of 32 MB): a large shader cache filled it and the game aborted.
+
+The port follows upstream by merging its `main` branch; each merge is recorded in
+[docs/macos/UPSTREAM-SYNC.md](docs/macos/UPSTREAM-SYNC.md). Engineering notes (plan, milestones, measurements) are in
+[docs/macos/](docs/macos/README.md).
 
 ## Requirements
 
-- Windows 10 (1903 or later) or Windows 11, 64-bit.
-- An Intel Core 3rd generation (Ivy Bridge) or newer, an AMD Ryzen, or an AMD FX. Older Intel CPUs
-  with AVX (Core 2nd and 3rd generation, Xeon E3 v1/v2): experimental, see Known problems.
-- A graphics card with Vulkan 1.3 and a current driver, with **6 GB of video memory or more**.
-  4 GB cards (GTX 1650, RX 570) run out of video memory and crash after a while; on those, keep
-  Anti-aliasing and Frame generation off.
-- About 8 GB of free memory (RAM + page file).
+- An Apple Silicon Mac (M1 or newer). Intel Macs are not supported.
+- macOS 15.4 or newer. Tested on macOS 26.
+- Rosetta 2 and Apple's Command Line Tools (for `python3`). The app tells you if one is missing and how to install it.
+- **24 GB of memory or more.** 16 GB has not been tested and is likely too little. Tested on Macs with 24 GB and 48 GB.
+- About 60 GB of free disk space for the game files, plus room for the shader cache.
 
-## Known problems
+## Install and first open
 
-- **Uncharted 3, Cartagena square (chapter 2):** at high frame rates (240 Hz setting, ~80 FPS)
-  the game could freeze and close with "GPU crash: the graphics device was lost". It came from
-  the speed fix for that area and is fixed in 0.3. If it still happens to you, set Frame rate to
-  60 on the Display page and open an issue with your `user\last_run.log`.
-- **Uncharted 3:** green or black shapes flashing on Sully's shirt in Cartagena: the cloth
-  solvers raced on NVIDIA's 32-lane groups. Fixed in 0.3.9 with BilalReloaded's fix.
-- **Crash with "ASSERTION: GetRenderFrameParams(frameToFreeInstancesFor)->m_gfxEopTick"**
-  (mostly U1 after the first cutscene): the game expected the GPU side to be done with a frame it
-  wanted to reuse, and stopped when it wasn't yet (shaders building on a first run). Fixed in
-  0.3.2 (0.3.4 for the 1.02 versions): the game now waits for it. If you still see it, open an
-  issue with your log.
-- **Intel HD / UHD graphics:** a black screen on the HD 630 is fixed in 0.3.3. Older Intel chips
-  (HD 520) can still crash inside Intel's own driver.
-- **Uncharted 3 London bar crash** (fault at `0xd9c59b`, or device lost in the bar fight): fixed in
-  0.3.4.
-- **Uncharted 2 loading crashes** (`ReadSync file (req/read: ...)`, white textures then
-  `iSubMesh < m_numSubMeshInstances`): file reads could come back cut short. Fixed in 0.3.5.
-- **Older CPUs:** the games use instructions of the PS4's processor (AVX, BMI1, MOVBE, LZCNT).
-  Since 0.3.7 they are rewritten on CPUs that lack them, so Intel Core 3rd generation (Ivy Bridge)
-  runs, as does AMD FX. Sandy Bridge (2nd generation) also lacks F16C and is not supported.
-- **Random crashes with "execute access to 0" or a fault at `0x63f5d0` (U1):** Windows wrote its
-  exception data over values the game keeps just below the stack pointer. Fixed in 0.3.7.
-- **Uncharted 2, train wreck:** `IsFinite(deltaTransform)` in character-leg-ik.cpp, fixed in 0.3.6
-  for the EU 1.00 version.
-- Frame rates above 120 are experimental.
+1. Download the zip from the [latest release](https://github.com/akserg/uncharted_pc/releases/latest), unzip it, and
+   drag **Uncharted Collection** to your Applications folder.
+2. Open it. macOS blocks it the first time, because the app is not signed by a registered Apple developer. Close the
+   message with **Done**, open **System Settings > Privacy & Security**, click **Open Anyway**, then open the app
+   again and confirm.
+3. Choose your game folder (the one with `eboot.bin`). Hold **Option** while opening the app to choose another one.
 
-## Building
+After an install or an update the first start is slower: the window stays black for a while, with a "Preparing the
+game" panel over it. More on the app, including the Terminal way past the block, is in
+[docs/MACOS_BUILD.md](docs/MACOS_BUILD.md#11-app). To update, replace the app; saves and settings stay.
 
-MSYS2 CLANG64 on Windows: `bash build.sh` builds `out\bb-probe.exe`, and
-`bash packaging/windows/package.sh` makes `dist\uncharted-windows` and the zip.
+## Controls
+
+Keyboard, mouse, and Xbox, DualSense and DualShock 4 controllers work (tested with a wired Xbox controller). The keys
+that matter on a Mac:
+
+| Action | Keyboard | Controller |
+|---|---|---|
+| In-game menu (settings, saves, checkpoints) | F10 or Insert | L3 + R3 together |
+| Re-centre the sticks | F9 | LB + RB + right-stick click, held 1 s |
+| Mark this moment in the log | F8 | |
+| Free the mouse pointer | hold left Option | |
+
+On a MacBook, press fn with F8, F9 and F10. The full list is in
+[docs/MACOS_BUILD.md](docs/MACOS_BUILD.md#6-controls).
+
+## Known issues in this port
+
+- **Uncharted 3 cloth is partly static:** jackets and awnings stay still, young Nate's satchel sticks out sideways,
+  and in the desert the scarf can snap to its rest pose for a frame.
+- **Uncharted 3 can crash, rarely:** seen three times. The cause is not found and it has not been reproduced.
+- **Uncharted 2 is slower than 60 fps:** on an M4 Max about 29 fps in the train level and 49 fps in the war temple.
+  `BB_U2_FAST=1` (from Terminal) is faster, but guns are drawn black and some crashes can come back.
+- **Short freezes** when a new scene or effect appears, more of them while the shader cache fills.
+- **First start after an update** is slower and may rebuild the shader cache.
+- **The Dock shows the running game as `bb-probe`** with a generic icon, not as Uncharted Collection.
+- **No FSR 4, DLSS or XeSS upscalers.**
+- **Tested Macs only:** M4 Max with 48 GB and M4 Pro with 24 GB. macOS 15.4 to 25 has not been tested.
+- **Rosetta 2** is fully supported by Apple through macOS 27; after that this build may stop working.
+
+Details are under "Known limits" in the [release notes](docs/macos/RELEASE-NOTES.md).
+
+## Reporting a problem
+
+Open an issue [on this fork](https://github.com/akserg/uncharted_pc/issues), not on upstream. Attach:
+
+- `~/Library/Application Support/Uncharted Collection/user/last_run.log` (each start overwrites it, so copy it right
+  after the problem), and `user/launcher.log` from the same folder if the game did not start;
+- your Mac model (chip and memory), the macOS version and the app's version (Finder > Get Info);
+- which game, where in it, and what happened.
+
+Do not attach game files.
+
+## Building from source
+
+Build on an Apple Silicon Mac, on branch `macos`, after the one-time setup (Rosetta 2, Vulkan SDK, libraries):
+`bash build.sh`, then `bash packaging/macos/package.sh`.
+The full steps are in [docs/MACOS_BUILD.md](docs/MACOS_BUILD.md).
+
+## Features
+
+The games and the in-game menu are upstream's; see
+[upstream's README](https://github.com/Supermedo/uncharted_pc#readme) for the whole project. In the Mac app:
+
+- All three games: Drake's Fortune, Among Thieves and Drake's Deception, switched from the collection menu.
+- Keyboard, mouse and controller together.
+- An in-game menu with your saves and a jump to any checkpoint.
+
+The Windows launcher is not part of the Mac build, and neither are the things it sets up (among them cheats, trophy
+lists and another render resolution). FSR 3 is not part of the tested Mac setup.
 
 ## Credits
 
@@ -100,23 +160,18 @@ linked-file fixes; DarkBl4zer's #824, #841, #844 and #859.
 fix, the one-file shader cache (shaders.pack) with AMD pipeline binaries, the checkpoint jumps and
 their checkpoint list, and many shader, memory and thread fixes; #905 and #906.
 
-Also used: [FSR-Vulkan](https://github.com/FireBurn/FSR-Vulkan) and the AMD FidelityFX SDK (FSR),
-FSR 4 assets from [FireBurn/Q2RTX](https://github.com/FireBurn/Q2RTX), the
-[NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS) (`nvngx_dlss.dll` under NVIDIA's license),
-[Intel XeSS SDK](https://github.com/intel/xess) (`libxess.dll` under Intel's license),
-[LibAtrac9](https://github.com/Thealexbarney/LibAtrac9), [SDL3](https://github.com/libsdl-org/SDL),
-[FFmpeg](https://ffmpeg.org), [Dear ImGui](https://github.com/ocornut/imgui),
-[sirit](https://github.com/shadps4-emu/sirit), [magic_enum](https://github.com/Neargye/magic_enum),
-[xbyak](https://github.com/herumi/xbyak),
+The Mac build also bundles MoltenVK and the Vulkan loader (from the LunarG Vulkan SDK),
+[SDL3](https://github.com/libsdl-org/SDL), [FFmpeg](https://ffmpeg.org) 6.1.1 and OpenSSL, and uses fmt, xxHash,
+Zydis, protobuf, miniupnpc, Boost, [Dear ImGui](https://github.com/ocornut/imgui),
+[sirit](https://github.com/shadps4-emu/sirit),
 [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator),
-[MSYS2](https://www.msys2.org) / [LLVM](https://llvm.org), [PyInstaller](https://pyinstaller.org),
-[Pillow](https://python-pillow.org) and the Cinzel font (SIL Open Font License).
-
-NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation. The launcher's pictures (the
-game scenes, the map banner, the compass emblem and the icon) are original artwork drawn by
-code (packaging/windows/make_uncharted_art.py); no official art or game images are included.
+[LibAtrac9](https://github.com/Thealexbarney/LibAtrac9),
+[magic_enum](https://github.com/Neargye/magic_enum), [xbyak](https://github.com/herumi/xbyak),
+[FSR-Vulkan](https://github.com/FireBurn/FSR-Vulkan) and other libraries whose licenses are in the app. The app icon
+is original artwork drawn by code; no official art or game images are included.
 
 ## License
 
-GNU GPL v2 or later ([LICENSE](LICENSE)). Third-party components keep their own licenses
-(see `licenses\` in the download).
+GNU GPL version 2 or later ([LICENSE](LICENSE)), like upstream. The source code of the Mac port is
+[this fork](https://github.com/akserg/uncharted_pc), branch `macos`. Third-party components keep their own licenses;
+the app holds the texts in `Contents/Resources/uncharted-macos/licenses/`.

@@ -1,5 +1,7 @@
 # macOS (Apple Silicon) port — plan
 
+For players (download, install, known issues): the [README](../../README.md) of the repository.
+
 Branch: `macos` on `akserg/uncharted_pc` (fork of `Supermedo/uncharted_pc`, upstream remote `upstream`).
 Base commit: `bbd1b3a` (0.3.11).
 
